@@ -504,9 +504,6 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
     );
     if (hasExplicitDecision) {
       const result = await responderOrcamento({ decisao: approvalDecision, servico: cleanText }, { telefone, nome: nomeCliente, jid });
-      if (result?.ok) {
-        void reactToMessage(socket, message.key, approvalDecision === 'aprovado' ? '✅' : '❌').catch(() => {});
-      }
       const reply = result?.ok
         ? `${approvalDecision === 'aprovado' ? '✅ *Aprovação confirmada*' : '❌ *Recusa registrada*'}\n\n${result.tipo === 'Ordem de Serviço' ? 'Ordem de serviço' : 'Orçamento'}${result.servico ? `: ${result.servico}` : ''}.\n\n${!result.aviso_oficina
           ? 'Sua resposta foi registrada, mas não consegui confirmar o aviso à equipe. Entre em contato com a oficina para garantir o acompanhamento.'
@@ -527,6 +524,9 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
             ? 'Não encontrei um orçamento aguardando aprovação para este número. Envie a placa do veículo ou peça à oficina para reenviar o orçamento por este WhatsApp.'
             : result?.erro || 'Não consegui registrar a resposta do orçamento. A equipe pode conferir por aqui.';
       const sentReply = await sendHumanizedMessage(socket, jid, reply, { immediate: true });
+      if (result?.ok) {
+        void reactToMessage(socket, message.key, approvalDecision === 'aprovado' ? '✅' : '❌').catch(() => {});
+      }
       void registrarMensagemChat({
         phone: telefone || jid,
         direction: 'outgoing',

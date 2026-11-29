@@ -479,6 +479,7 @@ async function criarOSParaOrcamentoAprovado(quote) {
 }
 
 export async function responderOrcamento({ decisao, placa = '', servico = '', motivo = '' }, context = {}) {
+  const approvalStartedAt = performance.now();
   const phone = String(context.telefone || '').replace(/\D/g, '');
   if (!phone) {
     return { ok: false, erro: 'Não consegui identificar o seu número de WhatsApp.' };
@@ -513,6 +514,7 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
   const today = hojeEmSaoPaulo();
 
   // 1. Procura OS pendente de aprovação primeiro
+  const lookupStartedAt = performance.now();
   const [{ data: osRows, error: osError }, { data: quoteRows, error: quoteError }] = await Promise.all([
     supabase.from('work_orders')
       .select('id,phone,reference,vehicle_plate,total,status,details,customer_name,client_id,vehicle_id,created_by,notes')
@@ -521,6 +523,7 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
       .select('id,phone,reference,vehicle_plate,total,status,details,customer_name,valid_until,client_id,vehicle_id,created_by,notes')
       .in('phone', variations).order('created_at', { ascending: false }).limit(100),
   ]);
+  logLatency('Orçamento / localizar pendências', performance.now() - lookupStartedAt);
   if (osError) {
     logWarn('Orçamento', `Falha ao consultar aprovações de OS: ${osError.message}`);
     return { ok: false, indisponivel: true, mensagem: 'Não foi possível consultar as aprovações agora.' };
@@ -583,6 +586,7 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
       ? (pendingOs.status === 'novo' ? 'em_andamento' : pendingOs.status)
       : 'cancelado';
 
+    const decisionWriteStartedAt = performance.now();
     const { data, error } = await supabase
       .from('work_orders')
       .update({ status: nextStatus, details: nextDetails })
@@ -590,6 +594,7 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
       .eq('status', pendingOs.status)
       .select('id')
       .maybeSingle();
+    logLatency('Orçamento / salvar decisão da OS', performance.now() - decisionWriteStartedAt);
 
     if (error) {
       logWarn('Orçamento OS', `Falha ao gravar aprovação: ${error.message}`);
@@ -598,6 +603,7 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
     if (!data) return { ok: false, erro: 'Este orçamento já recebeu uma resposta.' };
 
     logAction('Orçamento OS', `${pendingOs.reference} (${pendingOs.vehicle_plate || phone}) -> ${isApproved ? 'APROVADO' : 'RECUSADO'}`);
+    const ownerAlertStartedAt = performance.now();
     const ownerAlerted = await notifyOwner('quote', {
       nome: pendingOs.customer_name || phone,
       telefone: phone,
@@ -613,6 +619,8 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
       `Valor: ${positiveAmount(pendingOs.total) ? moneyBR(pendingOs.total) : 'A definir'}\n` +
       `Decisão: *${isApproved ? 'APROVADO ✅' : 'RECUSADO ❌'}*` +
       (motivo ? `\nMotivo: ${motivo}` : ''));
+    logLatency('Orçamento / enfileirar aviso', performance.now() - ownerAlertStartedAt, `ativo ${ownerAlerted ? 'sim' : 'não'}`);
+    logLatency('Orçamento / aprovação concluída', performance.now() - approvalStartedAt);
 
     return {
       ok: true,
@@ -642,6 +650,7 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
     };
     const nextStatus = isApproved ? 'concluido' : 'cancelado';
 
+    const decisionWriteStartedAt = performance.now();
     const { data, error } = await supabase
       .from('quotes')
       .update({ status: nextStatus, details: nextDetails })
@@ -649,6 +658,7 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
       .eq('status', pendingQuote.status)
       .select('id')
       .maybeSingle();
+    logLatency('Orçamento / salvar decisão', performance.now() - decisionWriteStartedAt);
 
     if (error) {
       logWarn('Orçamento', `Falha ao gravar aprovação: ${error.message}`);
@@ -658,6 +668,7 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
 
     let workOrder = null;
     let workOrderError = null;
+    const workOrderStartedAt = performance.now();
     if (isApproved) {
       try {
         workOrder = await criarOSParaOrcamentoAprovado({ ...pendingQuote, details: nextDetails });
@@ -666,8 +677,10 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
         logWarn('Orçamento', `Aprovação registrada, mas a criação automática da OS falhou: ${workOrderError}`);
       }
     }
+    if (isApproved) logLatency('Orçamento / gerar OS', performance.now() - workOrderStartedAt, `criada ${workOrder?.id ? 'sim' : 'não'}`);
 
     logAction('Orçamento', `${pendingQuote.reference} (${pendingQuote.vehicle_plate || phone}) -> ${isApproved ? 'APROVADO' : 'RECUSADO'}${workOrder?.id ? `; OS ${workOrder.reference || workOrder.id} criada` : ''}`);
+    const ownerAlertStartedAt = performance.now();
     const ownerAlerted = await notifyOwner('quote', {
       nome: pendingQuote.customer_name || phone,
       telefone: phone,
@@ -681,6 +694,8 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
       `Serviço: ${pendingQuote.reference}\n` +
       `Valor: ${positiveAmount(pendingQuote.total) ? moneyBR(pendingQuote.total) : 'A definir'}\n` +
       `Decisão: *${isApproved ? 'APROVADO ✅' : 'RECUSADO ❌'}*`);
+    logLatency('Orçamento / enfileirar aviso', performance.now() - ownerAlertStartedAt, `ativo ${ownerAlerted ? 'sim' : 'não'}`);
+    logLatency('Orçamento / aprovação concluída', performance.now() - approvalStartedAt);
 
     return {
       ok: true,

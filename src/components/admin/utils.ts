@@ -170,7 +170,7 @@ export function whatsappApprovalUrl(row: PanelRecord, kind: "orcamento" | "os"):
 export function useModuleRecords(
   moduleName: string,
   userId: string,
-  options: { refreshEveryMs?: number } = {},
+  options: { refreshEveryMs?: number; realtime?: boolean } = {},
 ) {
   const [rows, setRows] = useState<PanelRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -199,25 +199,53 @@ export function useModuleRecords(
   }, [load]);
 
   useEffect(() => {
-    const refreshEveryMs = options.refreshEveryMs;
-    if (!refreshEveryMs) return;
     let refreshing = false;
+    let refreshAgain = false;
+    let pollTimer: number | null = null;
+    let pollInterval = options.refreshEveryMs ?? 0;
     const refresh = () => {
-      if (document.visibilityState !== "visible" || refreshing) return;
+      if (document.visibilityState !== "visible") return;
+      if (refreshing) {
+        refreshAgain = true;
+        return;
+      }
       refreshing = true;
       void load({ quiet: true }).finally(() => {
         refreshing = false;
+        if (refreshAgain) {
+          refreshAgain = false;
+          refresh();
+        }
       });
     };
-    const timer = window.setInterval(refresh, refreshEveryMs);
+    const schedulePoll = (intervalMs: number) => {
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+      pollTimer = intervalMs > 0 ? window.setInterval(refresh, intervalMs) : null;
+    };
+    let eventSource: EventSource | null = null;
+    if (options.realtime && typeof EventSource !== "undefined") {
+      schedulePoll(1500);
+      eventSource = new EventSource(`/api/admin/live?resource=${encodeURIComponent(moduleName)}`);
+      eventSource.addEventListener("ready", () => {
+        pollInterval = Math.max(options.refreshEveryMs ?? 0, 15_000);
+        schedulePoll(pollInterval);
+        refresh();
+      });
+      eventSource.addEventListener("change", refresh);
+      eventSource.addEventListener("unavailable", () => schedulePoll(1500));
+      eventSource.onerror = () => schedulePoll(1500);
+    } else if (options.refreshEveryMs) {
+      schedulePoll(options.refreshEveryMs);
+    }
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
-      window.clearInterval(timer);
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+      eventSource?.close();
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [load, options.refreshEveryMs]);
+  }, [load, moduleName, options.realtime, options.refreshEveryMs]);
 
   async function saveRecord(editing: PanelRecord | null, payload: Record<string, unknown>) {
     const result = editing

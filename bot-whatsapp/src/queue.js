@@ -277,13 +277,13 @@ export async function sendHumanizedMedia(sock, jid, mediaBuffer, options = {}) {
 export async function reactToMessage(sock, key, emoji = '💕') {
   if (!sock || !key || !key.id || !key.remoteJid) return;
   if (!isSafeWhatsAppJid(String(key.remoteJid))) return;
+  const jid = String(key.remoteJid).trim();
+  const queuedAt = performance.now();
   try {
-    await sock.sendMessage(String(key.remoteJid).trim(), {
-      react: {
-        text: emoji,
-        key,
-      },
-    });
+    await enqueue(jid, () => sock.sendMessage(jid, {
+      react: { text: emoji, key },
+    }));
+    logLatency('Envio WhatsApp reação', performance.now() - queuedAt, `fila ${Math.round(performance.now() - queuedAt)}ms`);
   } catch (err) {
     console.warn(`[reaction] Falha ao reagir com ${emoji}:`, err?.message || err);
   }
