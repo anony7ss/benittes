@@ -2760,6 +2760,26 @@ html.dark .admin-stat-card:hover {
   grid-column: 1 / -1;
 }
 
+.admin-bot-settings-grid {
+  gap: 14px 16px;
+}
+
+.admin-bot-settings-category {
+  grid-column: 1 / -1;
+  margin: 8px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--admin-line);
+  color: var(--admin-ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.admin-bot-settings-category:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
 .admin-modal.admin-service-modal {
   width: min(620px, 100%);
   max-height: calc(100dvh - 24px);
@@ -3114,7 +3134,7 @@ html.dark .admin-stat-card:hover {
   padding: 9px;
   border: 1px solid var(--admin-line);
   border-radius: 7px;
-  background: #fff;
+  background: var(--admin-card);
 }
 
 .admin-vehicle-plate-layout {
@@ -3330,7 +3350,7 @@ html.dark .admin-stat-card:hover {
   flex-direction: column;
   padding: 10px;
   border-right: 1px solid var(--admin-line);
-  background: #fff;
+  background: var(--admin-card);
 }
 
 .admin-vehicle-catalog-sidebar-title {
@@ -3381,7 +3401,7 @@ html.dark .admin-stat-card:hover {
 
 .admin-vehicle-catalog-search > .admin-search:focus {
   border-color: var(--admin-line);
-  background: #fff;
+  background: var(--admin-input-bg);
   box-shadow: none;
 }
 

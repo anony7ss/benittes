@@ -713,20 +713,21 @@ export function WhatsAppBotView() {
       {tab === "config" && (
         <form onSubmit={(e) => void handleSaveSettings(e)} className="admin-panel">
           <div className="admin-panel-head">
-            <h2>Configurações do Bot e Automação</h2>
+            <h2>Configurações do bot</h2>
           </div>
 
-          <div className="admin-form-grid">
+          <div className="admin-form-grid admin-bot-settings-grid">
+            <h3 className="admin-bot-settings-category">Atendimento</h3>
             <div className="admin-field wide">
               <label className="admin-check">
                 <Checkbox checked={automationsEnabled} onCheckedChange={(checked) => setAutomationsEnabled(checked === true)} />
-                <span>Automatizações de mensagens ativas</span>
+                <span>Ativar mensagens automáticas</span>
               </label>
               <small style={{ color: "var(--admin-muted)" }}>Desative para pausar lembretes, avisos e mensagens automáticas. A resposta de oficina fechada usa o controle próprio abaixo; a IA e as mensagens enviadas manualmente continuam funcionando.</small>
             </div>
 
             <div className="admin-field wide">
-              <label htmlFor="whatsapp-response-mode">Modo de resposta às mensagens</label>
+              <label htmlFor="whatsapp-response-mode">Como o bot deve responder</label>
               <select
                 className="admin-select"
                 id="whatsapp-response-mode"
@@ -734,14 +735,17 @@ export function WhatsAppBotView() {
                 value={responseMode}
                 onChange={(event) => setResponseMode(event.target.value as typeof responseMode)}
               >
-                <option value="conversational">Atendimento conversacional</option>
-                <option value="quote_only">Somente registrar resposta de orçamento</option>
+                <option value="conversational">Conversar com o cliente</option>
+                <option value="quote_only">Apenas registrar aprovação ou recusa de orçamento</option>
               </select>
-              <small style={{ color: "var(--admin-muted)" }}>
-                Nesse modo, o bot não conversa nem envia respostas da IA. Ele só registra uma aprovação ou recusa clara de um orçamento pendente. As automatizações configuradas continuam seguindo suas próprias regras.
-              </small>
+              {responseMode === "quote_only" && (
+                <small style={{ color: "var(--admin-muted)" }}>
+                  O bot não conversa nesse modo: apenas registra aprovações ou recusas de orçamentos pendentes.
+                </small>
+              )}
             </div>
 
+            <h3 className="admin-bot-settings-category">Orçamentos</h3>
             <div className="admin-field wide">
               <label className="admin-check">
                 <Checkbox
@@ -749,9 +753,10 @@ export function WhatsAppBotView() {
                   onCheckedChange={(checked) => setAutoSendQuotes(checked === true)}
                 />
                 <span>
-                  Enviar orçamento automaticamente (mensagem direta, sem IA) ao criar OS ou Orçamento com telefone
+                  Enviar orçamento pelo WhatsApp ao criar OS ou orçamento
                 </span>
               </label>
+              <small style={{ color: "var(--admin-muted)" }}>O envio é feito sem IA e exige um telefone no cadastro.</small>
             </div>
 
             {autoSendQuotes && (
@@ -762,18 +767,9 @@ export function WhatsAppBotView() {
               </div>
             )}
 
+            <h3 className="admin-bot-settings-category">IA e respostas em áudio</h3>
             <div className="admin-field">
-              <label>WhatsApp do responsável (alertas)</label>
-              <input
-                className="admin-input"
-                value={ownerPhone}
-                onChange={(e) => setOwnerPhone(e.target.value)}
-                placeholder="(11) 99999-9999" id="admin-views-whatsappbotview-608"
-              />
-            </div>
-
-            <div className="admin-field">
-              <label>Modelo OpenCode</label>
+              <label>Modelo de IA</label>
               <input
                 className="admin-input"
                 value={aiModel}
@@ -783,21 +779,34 @@ export function WhatsAppBotView() {
             </div>
 
             <div className="admin-field">
-              <label>Modo de resposta em áudio (TTS)</label>
+              <label>Quando responder em áudio</label>
               <select
                 className="admin-select"
                 value={audioMode}
                 onChange={(e) => setAudioMode(e.target.value as typeof audioMode)} id="admin-views-whatsappbotview-628"
               >
                 <option value="direct_request">Quando o cliente pedir</option>
-                <option value="mirror">Espelhar (se cliente mandar áudio)</option>
+                <option value="mirror">Quando o cliente enviar áudio</option>
                 <option value="always">Sempre responder em áudio</option>
                 <option value="disabled">Desativado</option>
               </select>
             </div>
 
+            <div className="admin-field">
+              <label>Voz das respostas em áudio</label>
+              <select
+                className="admin-select"
+                value={audioVoice}
+                onChange={(e) => setAudioVoice(e.target.value)} id="admin-views-whatsappbotview-671"
+              >
+                <option value="pt-BR-FranciscaNeural">Francisca (feminina)</option>
+                <option value="pt-BR-AntonioNeural">Antonio (masculina)</option>
+              </select>
+            </div>
+
+            <h3 className="admin-bot-settings-category">Pausa da IA</h3>
             <div className="admin-field wide">
-              <label>Pausa após mensagem do atendente</label>
+              <label>Pausar depois de uma resposta manual</label>
               <select className="admin-select" value={humanPauseMinutes} onChange={(event) => setHumanPauseMinutes(Number(event.target.value))} id="admin-views-whatsappbotview-642">
                 <option value={0}>Não pausar automaticamente</option>
                 <option value={15}>15 minutos</option>
@@ -812,7 +821,7 @@ export function WhatsAppBotView() {
             </div>
 
             <div className="admin-field wide">
-              <label>Números com IA pausada</label>
+              <label>Contatos sem resposta automática</label>
               <textarea
                 className="admin-input"
                 rows={4}
@@ -825,18 +834,16 @@ export function WhatsAppBotView() {
               </small>
             </div>
 
-            <div className="admin-field">
-              <label>Voz do TTS</label>
-              <select
-                className="admin-select"
-                value={audioVoice}
-                onChange={(e) => setAudioVoice(e.target.value)} id="admin-views-whatsappbotview-671"
-              >
-                <option value="pt-BR-FranciscaNeural">Francisca (Feminina)</option>
-                <option value="pt-BR-AntonioNeural">Antonio (Masculina)</option>
-              </select>
+            <h3 className="admin-bot-settings-category">Avisos para o responsável</h3>
+            <div className="admin-field wide">
+              <label>WhatsApp para receber avisos</label>
+              <input
+                className="admin-input"
+                value={ownerPhone}
+                onChange={(e) => setOwnerPhone(e.target.value)}
+                placeholder="(11) 99999-9999" id="admin-views-whatsappbotview-608"
+              />
             </div>
-
             <div className="admin-field">
               <label className="admin-check">
                 <Checkbox
@@ -885,16 +892,17 @@ export function WhatsAppBotView() {
               </div>
             )}
 
-            <div className="admin-field wide" style={{ paddingTop: 14, borderTop: "1px solid var(--admin-line)" }}>
+            <h3 className="admin-bot-settings-category">Lembretes automáticos</h3>
+            <div className="admin-field wide">
               <label className="admin-check">
                 <Checkbox checked={appointmentRemindersEnabled} onCheckedChange={(checked) => setAppointmentRemindersEnabled(checked === true)} />
-                <span>Lembrete automático de agendamento</span>
+                <span>Lembrar o cliente antes do agendamento</span>
               </label>
             </div>
             {appointmentRemindersEnabled && (
               <>
                 <div className="admin-field">
-                  <label>Enviar com quantos minutos de antecedência</label>
+                  <label>Antecedência do lembrete (minutos)</label>
                   <input className="admin-input" type="number" min={15} max={10080} step={15} required value={appointmentReminderMinutes} onChange={(event) => setAppointmentReminderMinutes(Number(event.target.value))} id="admin-views-whatsappbotview-739" />
                   <small style={{ color: "var(--admin-muted)" }}>De 15 minutos a 7 dias.</small>
                 </div>
@@ -906,16 +914,16 @@ export function WhatsAppBotView() {
               </>
             )}
 
-            <div className="admin-field wide" style={{ paddingTop: 14, borderTop: "1px solid var(--admin-line)" }}>
+            <div className="admin-field wide">
               <label className="admin-check">
                 <Checkbox checked={quoteFollowupsEnabled} onCheckedChange={(checked) => setQuoteFollowupsEnabled(checked === true)} />
-                <span>Lembrete de orçamento que ainda aguarda resposta</span>
+                <span>Lembrar o cliente se o orçamento ficar sem resposta</span>
               </label>
             </div>
             {quoteFollowupsEnabled && (
               <>
                 <div className="admin-field">
-                  <label>Enviar após quantas horas</label>
+                  <label>Enviar quantas horas depois?</label>
                   <input className="admin-input" type="number" min={1} max={720} step={1} required value={quoteFollowupHours} onChange={(event) => setQuoteFollowupHours(Number(event.target.value))} id="admin-views-whatsappbotview-760" />
                   <small style={{ color: "var(--admin-muted)" }}>De 1 hora a 30 dias.</small>
                 </div>
@@ -927,16 +935,16 @@ export function WhatsAppBotView() {
               </>
             )}
 
-            <div className="admin-field wide" style={{ paddingTop: 14, borderTop: "1px solid var(--admin-line)" }}>
+            <div className="admin-field wide">
               <label className="admin-check">
                 <Checkbox checked={serviceFollowupsEnabled} onCheckedChange={(checked) => setServiceFollowupsEnabled(checked === true)} />
-                <span>Lembrete de revisão após um serviço concluído</span>
+                <span>Lembrar o cliente de fazer a revisão após o serviço</span>
               </label>
             </div>
             {serviceFollowupsEnabled && (
               <>
                 <div className="admin-field">
-                  <label>Enviar após quantos dias</label>
+                  <label>Enviar quantos dias depois?</label>
                   <input className="admin-input" type="number" min={1} max={3650} step={1} required value={serviceFollowupDays} onChange={(event) => setServiceFollowupDays(Number(event.target.value))} id="admin-views-whatsappbotview-781" />
                   <small style={{ color: "var(--admin-muted)" }}>De 1 dia a 10 anos.</small>
                 </div>
@@ -948,7 +956,8 @@ export function WhatsAppBotView() {
               </>
             )}
 
-            <div className="admin-field wide" style={{ paddingTop: 10, borderTop: "1px solid var(--admin-line)" }}>
+            <h3 className="admin-bot-settings-category">Oficina fechada</h3>
+            <div className="admin-field wide">
               <label className="admin-check">
                 <Checkbox
                   checked={closedAutoReplyEnabled}
