@@ -30,6 +30,10 @@ auth_info_baileys/
 !src/app/api/admin/session/route.ts
 baileys_auth_info/
 
+# Separate checkout and extracted copy of the downloadable snapshot
+/multinent/
+/exports/bot-whatsapp-sem-botao-2682869/
+
 # Logs & OS artifacts
 *.log
 npm-debug.log*

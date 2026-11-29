@@ -689,6 +689,14 @@ export function VehiclesView({ session }: { session: { user: { id: string } } })
             <div>
               <h2>Catálogo de veículos</h2>
             </div>
+            <div className="admin-vehicle-catalog-header-actions">
+              <button type="button" className="admin-secondary" onClick={() => openCatalogModal("brand")} disabled={catalogSaving}>
+                <Plus size={15} /> Nova marca
+              </button>
+              <button type="button" className="admin-primary" onClick={() => openCatalogModal("model")} disabled={catalogSaving || !selectedCatalogEntry}>
+                <Plus size={15} /> Novo modelo
+              </button>
+            </div>
           </header>
 
           <div className="admin-vehicle-catalog-layout">

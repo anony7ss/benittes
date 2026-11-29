@@ -11,7 +11,7 @@ npm ci
 npm run dev
 ```
 
-O painel fica em `/painel/`. Para iniciar o bot, configure as variáveis dele e rode `npm start` dentro de `bot-whatsapp/`. O serviço mantém a sessão vinculada ao ser desligado e o QR só é iniciado ao solicitar “Gerar QR Code” no painel. O comando `npm start` também supervisiona o processo e tenta reiniciá-lo com intervalo progressivo se ele encerrar inesperadamente.
+O painel fica em `/painel/`. Para iniciar o bot, configure as variáveis dele e rode `npm start` dentro de `bot-whatsapp/`. A sessão é mantida ao desligar normalmente; em hospedagem, a pasta de autenticação precisa estar em um volume persistente para sobreviver a reinicializações ou novos deploys. Defina `WHATSAPP_AUTH_DIR` com o caminho desse volume. O QR só é iniciado ao solicitar “Gerar QR Code” no painel. O comando `npm start` também supervisiona o processo e tenta reiniciá-lo com intervalo progressivo se ele encerrar inesperadamente.
 
 ## Configuração
 
@@ -27,6 +27,8 @@ Use variáveis locais ignoradas pelo Git para credenciais. As principais são:
 | `OPENAI_API_KEY`, `GROQ_API_KEY` ou `OPENCODE_API_KEY` | Provedores opcionais usados pelo bot e recursos de IA. |
 
 O processo do bot também aceita `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `WORKSHOP_NAME` e as chaves do provedor de IA. Consulte `src/lib/supabaseAdmin.ts` e `bot-whatsapp/src/config.js` para os nomes aceitos no ambiente de execução. Não inclua valores reais no README, no código ou em variáveis públicas.
+
+`WHATSAPP_AUTH_DIR` deve apontar para um diretório persistente e gravável do serviço do bot. Se estiver vazio, a sessão fica em `bot-whatsapp/auth_info_baileys`.
 
 ## Aplicação e dados
 

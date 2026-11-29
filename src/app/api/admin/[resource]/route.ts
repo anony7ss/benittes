@@ -794,6 +794,7 @@ export async function POST(
             .maybeSingle();
 
           if (maySend && botCfg?.automations_enabled !== false && botCfg?.auto_send_quotes !== false) {
+            const approvalMode = created.details?.modo_envio_aprovacao === "link" ? "link" : "confirm";
             const normalized =
               digits.length <= 11 && !digits.startsWith("55") ? `55${digits}` : digits;
             const moneyText = Number(created.amount ?? 0).toLocaleString("pt-BR", {
@@ -801,16 +802,35 @@ export async function POST(
               currency: "BRL",
             });
             const tipoLabel = resource === "work-orders" ? "Ordem de Serviço" : "Orçamento";
-            const msg = applyMessageTemplate(botCfg?.auto_quote_message_template, {
+            const configuredTemplate = String(botCfg?.auto_quote_message_template || "").trim();
+            const template = configuredTemplate || "Olá {{nome}}! Aqui é da {{oficina}}. Preparamos o {{servico}} para {{veiculo}} no valor de {{valor}}. Status: *PENDENTE DE APROVAÇÃO*. Para aprovar, responda *APROVAR*. Para recusar, responda *RECUSAR*. {{link}}";
+            const publicToken = String(created.details?.public_token || "");
+            const publicBaseUrl = String(process.env.PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_SITE_URL || request.nextUrl.origin).replace(/\/$/, "");
+            const quoteLink = approvalMode === "link" && /^[a-f0-9]{64}$/i.test(publicToken)
+              ? `${publicBaseUrl}/orcamento/${publicToken}`
+              : "";
+            let msg = applyMessageTemplate(template, {
               nome: created.customer_name || "cliente",
               oficina: "Benittes Oficina Mecânica",
               servico: `${tipoLabel} · ${created.title}`,
               veiculo: created.vehicle || "veículo",
               placa: created.vehicle || "",
               valor: moneyText,
-              link: "",
+              link: quoteLink,
             });
-            if (!msg) return NextResponse.json({ data: mapped });
+            if (approvalMode === "link" && quoteLink && !/\{\{\s*link\s*\}\}/i.test(template)) {
+              msg = `${msg}\n\nAcesse sua ficha online para aprovar ou acompanhar o serviço: ${quoteLink}`.trim();
+            }
+            if (!/pendente.{0,30}aprov/i.test(msg.normalize("NFD").replace(/[\u0300-\u036f]/g, ""))) {
+              msg = `${msg}\n\nStatus: *PENDENTE DE APROVAÇÃO*.`.trim();
+            }
+            if (approvalMode === "confirm" && !/\b(aprov|autoriza)/i.test(msg)) {
+              msg = `${msg}\n\nPara aprovar, responda *APROVAR*.`.trim();
+            }
+            if (approvalMode === "confirm" && !/\b(recus|cancel)/i.test(msg)) {
+              msg = `${msg}\nPara recusar, responda *RECUSAR*.`.trim();
+            }
+            if (!msg) throw new Error("A mensagem de confirmação ficou vazia.");
 
             const { error: outboxError } = await service.from("whatsapp_outbox").upsert({
               phone: normalized,
@@ -821,9 +841,21 @@ export async function POST(
               status: "pending",
             }, { onConflict: "dedupe_key", ignoreDuplicates: true });
             if (outboxError) throw outboxError;
+
+            if (resource === "quotes") {
+              const pendingDetails = { ...(created.details || {}), aprovacao: "pendente" };
+              const { data: pendingQuote, error: pendingError } = await service
+                .from("quotes")
+                .update({ status: "aguardando", details: pendingDetails })
+                .eq("id", created.id)
+                .select("*")
+                .maybeSingle();
+              if (pendingError) throw pendingError;
+              if (pendingQuote) mapped[0] = fromDomainRow("quotes", pendingQuote as Record<string, unknown>);
+            }
           }
-        } catch {
-          // Não bloqueia a criação da OS/Orçamento se a fila outbox ainda não estiver configurada
+        } catch (error) {
+          console.error("[quote-whatsapp] Não foi possível colocar a confirmação na fila:", error instanceof Error ? error.message : error);
         }
       }
     }

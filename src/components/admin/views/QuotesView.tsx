@@ -599,7 +599,7 @@ export function QuotesView({ session }: { session: { user: { id: string } } }) {
         vehicleDetails: { marca: form.vehicle_make, modelo: form.vehicle_model, ano: form.vehicle_year },
         reload: reloadCatalog,
       });
-      await saveRecord(editing, {
+      const savedQuote = await saveRecord(editing, {
         title: form.title.trim(),
         customer_name: form.customer_name.trim() || null,
         phone: form.phone.trim() || null,
@@ -623,9 +623,17 @@ export function QuotesView({ session }: { session: { user: { id: string } } }) {
           forma_pagamento: form.payment_method,
           permitir_aprovacao_parcial: form.allow_partial_approval,
           price_pending: !(quoteTotal > 0),
+          ...(editing ? {} : { modo_envio_aprovacao: waMode }),
         },
       });
       setModalOpen(false);
+      if (!editing) {
+        setNotice(
+          savedQuote?.status === "aguardando"
+            ? "Orçamento salvo. Pedido de confirmação colocado na fila do WhatsApp."
+            : "Orçamento salvo. Para enviar a confirmação automaticamente, confira telefone, valores dos itens e as automações do WhatsApp.",
+        );
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Erro ao salvar orçamento.");
     } finally {
@@ -667,7 +675,7 @@ export function QuotesView({ session }: { session: { user: { id: string } } }) {
     return (
       <div
         key={row.id}
-        className={`admin-kanban-card admin-workorder-card admin-quote-board-card ${showMenu ? "has-open-menu" : ""}`}
+        className={`admin-kanban-card admin-workorder-card admin-quote-board-card ${showMenu ? "has-open-menu" : ""} ${draggingId === row.id ? "dragging" : ""}`}
         {...cardDragProps(row)}
       >
         <div className="admin-workorder-card-head">
@@ -878,7 +886,7 @@ export function QuotesView({ session }: { session: { user: { id: string } } }) {
           />
         </div>
 
-        <div className="admin-filter-pills admin-toolbar-right" title="Formato da mensagem ao clicar em WhatsApp">
+        <div className="admin-filter-pills admin-toolbar-right" title="Formato usado na confirmação automática e ao clicar em WhatsApp">
           <span style={{ fontSize: 12, color: "var(--admin-muted)", paddingRight: 4, alignSelf: "center" }}>
             WhatsApp:
           </span>

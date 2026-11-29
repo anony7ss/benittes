@@ -72,14 +72,14 @@ export function clearSupabaseAuthCookies(
   projectUrl?: string,
 ) {
   const options = getAuthCookieOptions();
-  const { name: _name, ...cookieOptions } = options;
+  const { name, ...cookieOptions } = options;
   const names = new Set(
     request.cookies
       .getAll()
       .map(({ name }) => name)
       .filter((name) => name === AUTH_COOKIE_NAME || name.startsWith(`${AUTH_COOKIE_NAME}.`)),
   );
-  names.add(AUTH_COOKIE_NAME);
+  names.add(name);
 
   if (projectUrl) {
     try {

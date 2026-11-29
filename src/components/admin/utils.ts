@@ -156,9 +156,12 @@ export function whatsappApprovalUrl(row: PanelRecord, kind: "orcamento" | "os"):
     `• *Veículo:* ${veiculo}`,
     ...(valor ? [`• *Valor:* ${valor}`] : ["• *Valor:* em definição pela equipe da oficina."]),
     ...(validade ? [`• *Validade:* ${validade}`] : []),
+    ...(hasFinalPrice
+      ? ["• *Status:* Pendente de aprovação"]
+      : ["• *Status:* Em preparação pela oficina"]),
     ...(obs ? [`• *Detalhes:* ${obs}`] : []),
     ...(hasFinalPrice
-      ? ["Podemos aprovar e dar andamento?"]
+      ? ["Para aprovar, responda *APROVAR*. Para recusar, responda *RECUSAR*."]
       : ["Este envio é apenas informativo; a aprovação será solicitada quando o valor final estiver definido."]),
   ];
 

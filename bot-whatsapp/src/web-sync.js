@@ -10,7 +10,9 @@ import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const authPath = path.resolve(__dirname, '../auth_info_baileys');
+const authPath = process.env.WHATSAPP_AUTH_DIR
+  ? path.resolve(process.env.WHATSAPP_AUTH_DIR)
+  : path.resolve(__dirname, '../auth_info_baileys');
 
 let heartbeatInterval = null;
 let realtimeChannel = null;
@@ -124,6 +126,7 @@ export async function pausarIaParaContato(phone, minutes = 120) {
   const cleanPhone = String(phone || '').replace(/\D/g, '');
   if (!cleanPhone) return;
   const until = minutes ? new Date(Date.now() + minutes * 60 * 1000) : null;
+  const previousControl = pausedChatsCache.get(cleanPhone);
   guardarPausa(cleanPhone, { paused: true, until });
   try {
     const { error } = await supabase
@@ -137,8 +140,16 @@ export async function pausarIaParaContato(phone, minutes = 120) {
         },
         { onConflict: 'phone' },
       );
-    return !error;
+    if (error) {
+      if (previousControl) guardarPausa(cleanPhone, previousControl);
+      else pausedChatsCache.delete(cleanPhone);
+      logWarn('IA Pausada', `Não foi possível salvar a pausa do contato: ${error.message}`);
+      return false;
+    }
+    return true;
   } catch {
+    if (previousControl) guardarPausa(cleanPhone, previousControl);
+    else pausedChatsCache.delete(cleanPhone);
     return false;
   }
 }
@@ -224,6 +235,45 @@ export async function registrarMensagemChat({
       await supabase.from('whatsapp_messages').insert(payload);
     }
   } catch {}
+}
+
+export async function mensagemInboundJaProcessada(messageKey) {
+  const key = String(messageKey || '').trim();
+  if (!key) return false;
+  const { data, error } = await supabase
+    .from('whatsapp_messages')
+    .select('bot_processed_at')
+    .eq('message_key', key)
+    .eq('direction', 'incoming')
+    .maybeSingle();
+  if (error) throw error;
+  return Boolean(data?.bot_processed_at);
+}
+
+export async function marcarMensagemInboundProcessada(messageKey) {
+  const key = String(messageKey || '').trim();
+  if (!key) return false;
+  try {
+    const { data, error } = await supabase
+      .from('whatsapp_messages')
+      .update({ bot_processed_at: new Date().toISOString() })
+      .eq('message_key', key)
+      .eq('direction', 'incoming')
+      .select('id')
+      .maybeSingle();
+    if (error) {
+      logWarn('Entrada', `Não foi possível salvar a deduplicação da mensagem: ${error.message}`);
+      return false;
+    }
+    if (!data?.id) {
+      logWarn('Entrada', `A mensagem ${key} não tinha registro para salvar a deduplicação.`);
+      return false;
+    }
+    return true;
+  } catch (error) {
+    logWarn('Entrada', `Não foi possível salvar a deduplicação da mensagem: ${error?.message || error}`);
+    return false;
+  }
 }
 
 export async function publicarStatusBot({ status, phone_connected, profile_name, qr_code, bot_enabled, qr_requested }) {

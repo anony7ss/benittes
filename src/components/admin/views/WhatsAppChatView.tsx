@@ -165,12 +165,6 @@ function shortTime(value: string) {
     : date.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
 }
 
-function fullDate(value: string) {
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return "";
-  return date.toLocaleString("pt-BR", { day: "2-digit", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
-}
-
 function mediaKind(file: File): { type: "image" | "audio" | "video"; mime: string } | null {
   const mime = (file.type || "").toLowerCase().split(";", 1)[0];
   if (mime.startsWith("image/")) return { type: "image", mime };

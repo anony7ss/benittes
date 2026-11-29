@@ -142,11 +142,6 @@ function uploadWithProgress(
   });
 }
 
-function formatSize(size: number) {
-  if (size < 1024 * 1024) return `${Math.max(1, Math.round(size / 1024))} KB`;
-  return `${(size / 1024 / 1024).toFixed(size >= 10 * 1024 * 1024 ? 0 : 1)} MB`;
-}
-
 function GalleryCard({
   item,
   index,

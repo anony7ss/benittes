@@ -108,7 +108,6 @@ export function PricesView({ session }: { session: { user: { id: string } } }) {
     () => serviceRows.filter((service) => service.status !== "cancelado" && pricingModeForService(service) === "vehicle"),
     [serviceRows],
   );
-  const selectedService = services.find((service) => service.id === form.service_id) ?? null;
   const filtered = useMemo(() => {
     const q = query.trim().toLocaleLowerCase("pt-BR");
     if (!q) return rows;

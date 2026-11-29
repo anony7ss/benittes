@@ -1,6 +1,6 @@
 import { supabase } from './supabase.js';
 import { sendHumanizedMedia, sendHumanizedMessage } from './queue.js';
-import { logAction, logError, logInfo } from './terminal.js';
+import { logAction, logError, logInfo, renderBanner, updateStatus } from './terminal.js';
 import { resolverJidWhatsApp } from './phone-utils.js';
 import { registrarMensagemChat, pausarIaParaContato } from './web-sync.js';
 
@@ -226,6 +226,8 @@ export function iniciarProcessadorOutbox(socket) {
   currentSocket = socket;
 
   if (!socket) {
+    updateStatus('outbox', 'Aguardando WhatsApp');
+    renderBanner();
     if (realtimeSubscription) {
       try { supabase.removeChannel(realtimeSubscription); } catch {}
       realtimeSubscription = null;
@@ -258,6 +260,8 @@ export function iniciarProcessadorOutbox(socket) {
   }, 6000);
   if (pollInterval.unref) pollInterval.unref();
 
+  updateStatus('outbox', 'Ativo');
+  renderBanner();
   logInfo('Outbox', 'Processador de envios diretos (Orçamentos/OS e 2FA) ativo.');
   processarOutboxPendente().catch(() => {});
 }

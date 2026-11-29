@@ -1,10 +1,11 @@
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
-const browser = await chromium.launch({
-  channel: process.env.BROWSER_CHANNEL || "msedge",
-  headless: true,
-});
+const browser = await chromium.launch(
+  process.env.BROWSER_EXECUTABLE_PATH
+    ? { executablePath: process.env.BROWSER_EXECUTABLE_PATH, headless: true }
+    : { channel: process.env.BROWSER_CHANNEL || "msedge", headless: true },
+);
 const url = process.env.REVIEW_URL || "http://127.0.0.1:4321";
 const pages = [
   "/",

@@ -19,10 +19,19 @@ import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const authPath = path.resolve(__dirname, '../auth_info_baileys');
+// Use a stable platform volume when configured; otherwise keep auth beside the bot.
+const authPath = process.env.WHATSAPP_AUTH_DIR
+  ? path.resolve(process.env.WHATSAPP_AUTH_DIR)
+  : path.resolve(__dirname, '../auth_info_baileys');
 
 import { logInfo, logSuccess, logWarn, logError, startSpinner, stopSpinner } from './terminal.js';
-import { publicarStatusBot, registrarMensagemChat, salvarMidiaChat } from './web-sync.js';
+import {
+  publicarStatusBot,
+  registrarMensagemChat,
+  salvarMidiaChat,
+  mensagemInboundJaProcessada,
+  marcarMensagemInboundProcessada,
+} from './web-sync.js';
 import { isLid, registrarMapeamentoLid, resolverLidParaTelefone, resolverLidParaTelefoneAsync } from './phone-utils.js';
 import { isSafeWhatsAppJid, isSupportedMediaBuffer, readAsyncIterableWithLimit, sanitizeUntrustedText } from './security-utils.js';
 import { supabase } from './supabase.js';
@@ -30,6 +39,8 @@ import { supabase } from './supabase.js';
 const makeWASocket = typeof baileysPkg === 'function' ? baileysPkg : (baileysPkg?.default || baileysPkg);
 
 let activeSocket = null;
+let activeSaveCreds = null;
+let credentialSaveChain = Promise.resolve();
 let preKeyInterval = null;
 let reconnectTimer = null;
 
@@ -241,6 +252,18 @@ export async function initWhatsApp(onMessageReceived, onConnectionUpdate, { allo
     throw errAuth;
   }
 
+  const persistCredentials = () => {
+    // Serialize writes and let shutdown wait for any in-flight credential update.
+    credentialSaveChain = credentialSaveChain
+      .catch(() => {})
+      .then(() => saveCreds());
+    return credentialSaveChain;
+  };
+  activeSaveCreds = persistCredentials;
+  const authFileCount = fs.readdirSync(authPath).length;
+  const credsFile = path.join(authPath, 'creds.json');
+  logInfo('WhatsApp', `Sessão lida de ${authPath}: ${state?.creds?.registered ? 'vinculada' : 'sem vínculo'}; creds.json ${fs.existsSync(credsFile) ? 'presente' : 'ausente'} (${authFileCount} arquivos).`);
+
   const savedAccount = state?.creds?.registered ? state.creds.me : null;
   const savedPhone = savedAccount?.id
     ? String(savedAccount.id).split(':')[0].split('@')[0].replace(/\D/g, '') || null
@@ -321,10 +344,25 @@ export async function initWhatsApp(onMessageReceived, onConnectionUpdate, { allo
   });
 
   // Salva credenciais sempre que atualizadas
-  sock.ev.on('creds.update', saveCreds);
+  let previouslyRegistered = Boolean(state?.creds?.registered);
+  sock.ev.on('creds.update', () => {
+    const registered = Boolean(state?.creds?.registered);
+    persistCredentials().then(() => {
+      if (registered && !previouslyRegistered) {
+        previouslyRegistered = true;
+        logSuccess('WhatsApp', 'Vínculo e credenciais da conta gravados na sessão local.');
+      }
+    }).catch((error) => {
+      logError('WhatsApp', `Falha ao persistir atualização da sessão: ${error?.message || error}`);
+    });
+  });
 
   // Monitora atualização de conexão e exibição de QR Code
+  let openHandled = false;
   sock.ev.on('connection.update', async (update) => {
+    // Ignore late events from a socket that has already been replaced, and
+    // avoid starting duplicate sync/outbox work for repeated `open` updates.
+    if (activeSocket !== sock) return;
     const { connection, lastDisconnect, qr } = update;
 
     if (qr) {
@@ -349,9 +387,27 @@ export async function initWhatsApp(onMessageReceived, onConnectionUpdate, { allo
     }
 
     if (connection === 'open') {
+      if (openHandled) return;
+      openHandled = true;
       stopSpinner();
       consecutiveDisconnectCount = 0;
       const me = sock.user || sock.authState?.creds?.me;
+      // An open authenticated socket is authoritative: persist the linked
+      // identity even if the preceding creds.update event was missed.
+      if (me?.id) {
+        state.creds.registered = true;
+        state.creds.me = {
+          ...(state.creds.me || {}),
+          id: me.id,
+          ...(me.name ? { name: me.name } : {}),
+        };
+      }
+      try {
+        await persistCredentials();
+        logInfo('WhatsApp', `Credenciais salvas após a conexão ser aberta (vínculo ${state.creds.registered ? 'confirmado' : 'não confirmado'}).`);
+      } catch (error) {
+        logError('WhatsApp', `Não foi possível confirmar a gravação das credenciais: ${error?.message || error}`);
+      }
       const rawJid = me?.id || '';
       // Baileys IDs: "555199999999:2@s.whatsapp.net" ou "555199999999@s.whatsapp.net"
       const phoneRaw = rawJid ? rawJid.split(':')[0].split('@')[0].replace(/\D/g, '') : null;
@@ -482,10 +538,6 @@ export async function initWhatsApp(onMessageReceived, onConnectionUpdate, { allo
 
       // 2. Anti-duplicação: descarta se esse mesmo ID de mensagem já foi processado
       const msgId = msg.key?.id;
-      if (msgId && ehMensagemDuplicada(msgId)) {
-        continue;
-      }
-
       if (!jid) continue;
       if (!isSafeWhatsAppJid(jid)) continue;
 
@@ -494,6 +546,18 @@ export async function initWhatsApp(onMessageReceived, onConnectionUpdate, { allo
 
       // 3. Ignora status e broadcasts (@broadcast)
       if (jid.includes('@broadcast')) continue;
+
+      if (msgId) {
+        try {
+          if (await mensagemInboundJaProcessada(msgId)) {
+            logInfo('Entrada', `Mensagem já processada anteriormente; ignorada (${msgId}).`);
+            continue;
+          }
+        } catch (error) {
+          logWarn('Entrada', `Não foi possível consultar deduplicação persistente (${msgId}): ${error?.message || error}`);
+        }
+      }
+      if (msgId && ehMensagemDuplicada(msgId)) continue;
 
       // Se o cliente respondeu, marca mensagens enviadas anteriormente por nós como 'read' (lido)
       const cleanJidPhone = jid.replace(/\D/g, '');
@@ -511,11 +575,14 @@ export async function initWhatsApp(onMessageReceived, onConnectionUpdate, { allo
 
       // Repassa mensagem filtrada para o callback de negócio
       if (typeof onMessageReceived === 'function') {
+        let handled = false;
         try {
           await onMessageReceived(sock, msg);
+          handled = true;
         } catch (err) {
           console.error(`[whatsapp] Erro no processamento de mensagem de ${jid}:`, err);
         }
+        if (handled && msgId) await marcarMensagemInboundProcessada(msgId);
       }
     }
   });
@@ -567,6 +634,11 @@ export async function stopWhatsAppSocket() {
 
   const socket = activeSocket;
   activeSocket = null;
+  try {
+    if (activeSaveCreds) await activeSaveCreds();
+  } catch (error) {
+    logError('WhatsApp', `Não foi possível salvar as credenciais antes de encerrar: ${error?.message || error}`);
+  }
   if (!socket) return;
 
   // Ending the transport preserves auth_info_baileys; deliberately do not call logout().

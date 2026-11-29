@@ -35,7 +35,7 @@ const botStatus = {
   admin: '',
   whatsapp: 'Conectando...',
   supabase: 'Conectando...',
-  reminders: 'Inativo',
+  outbox: 'Aguardando WhatsApp',
   ai: 'Carregando...',
 };
 
@@ -123,7 +123,7 @@ export function renderBanner(config = {}) {
 
   const isWaOk = botStatus.whatsapp.includes('Conectado');
   const isSupaOk = botStatus.supabase.includes('Ativ') || botStatus.supabase.includes('Conectado');
-  const isRemOk = botStatus.reminders.includes('Ativ');
+  const isOutboxOk = botStatus.outbox.includes('Ativo');
   const isAiOk = botStatus.ai.includes('Conectad') || botStatus.ai.includes('OpenCode');
 
   const padRight = Math.max(1, (DASHBOARD_WIDTH - 4) - studio.length - 11);
@@ -141,7 +141,7 @@ export function renderBanner(config = {}) {
   console.log(`  ${c.dim}WhatsApp   :${c.reset}  ${isWaOk ? c.brightGreen + '[OK] ' : c.brightYellow + '[..] '}${botStatus.whatsapp}${c.reset}`);
   console.log(`  ${c.dim}Motor IA   :${c.reset}  ${isAiOk ? c.brightCyan + '[OK] ' : c.brightYellow + '[..] '}${botStatus.ai}${c.reset}`);
   console.log(`  ${c.dim}Supabase   :${c.reset}  ${isSupaOk ? c.brightGreen + '[OK] ' : c.brightYellow + '[..] '}${botStatus.supabase}${c.reset}`);
-  console.log(`  ${c.dim}Outbox     :${c.reset}  ${isRemOk ? c.brightGreen + '[OK] ' : c.gray + '[--] '}${botStatus.reminders}${c.reset}`);
+  console.log(`  ${c.dim}Outbox     :${c.reset}  ${isOutboxOk ? c.brightGreen + '[OK] ' : c.gray + '[--] '}${botStatus.outbox}${c.reset}`);
   console.log(BAR);
   console.log(`  ${c.dim}Pressione Ctrl+C para encerrar com seguranca.${c.reset}`);
   console.log(`${BAR}\n`);

@@ -189,6 +189,7 @@ async function startBot() {
         const jid = message?.key?.remoteJid;
         if (!jid || message.key.fromMe || !isSafeWhatsAppJid(jid)) return;
         if (jid.endsWith('@g.us') || jid === 'status@broadcast') return;
+        logInfo('Entrada', 'Mensagem privada recebida pelo bot; verificando controles de atendimento.');
 
         let telefone = '';
         if (isLid(jid)) {
@@ -203,28 +204,48 @@ async function startBot() {
           telefone = normalizarTelefoneBR(String(jid).split('@')[0]);
         }
 
-        const aiOn = await isAiEnabled();
-        if (!aiOn) return;
         if (telefone && isChatAiPaused(telefone)) {
           logInfo('IA Pausada', `Ignorando resposta automática para ${telefone}`);
           return;
         }
 
         const closedState = await verificarOficinaFechadaAgora();
+        if (closedState.indisponivel) {
+          logWarn('Horário', 'Não foi possível confirmar o horário; resposta da IA bloqueada por segurança nesta mensagem.');
+          return;
+        }
         if (closedState.fechada) {
           const chatKey = telefone || jid;
+          if (closedState.responder === false) {
+            logInfo('Horário', `Oficina fechada e resposta automática desativada; IA não responderá (${chatKey}).`);
+            return;
+          }
           const lastSent = closedReplyCooldown.get(chatKey) || 0;
           if (Date.now() - lastSent >= CLOSED_REPLY_COOLDOWN_MS) {
-            closedReplyCooldown.set(chatKey, Date.now());
-            await sendHumanizedMessage(socket, jid, closedState.mensagem);
-            await registrarMensagemChat({
-              phone: chatKey,
-              direction: 'outgoing',
-              senderName: 'Oficina Fechada (Automático)',
-              body: closedState.mensagem,
-            });
-            logInfo('Horário', `Oficina fechada: mensagem automática enviada para ${chatKey}`);
+            try {
+              await sendHumanizedMessage(socket, jid, closedState.mensagem);
+              closedReplyCooldown.set(chatKey, Date.now());
+              await registrarMensagemChat({
+                phone: chatKey,
+                direction: 'outgoing',
+                senderName: 'Oficina Fechada (Automático)',
+                body: closedState.mensagem,
+              });
+              logInfo('Horário', `Oficina fechada: mensagem automática enviada para ${chatKey}`);
+              return;
+            } catch (error) {
+              logError('Horário', `Falha ao enviar a mensagem de oficina fechada: ${error?.message || error}`);
+            }
+            return;
+          } else {
+            logInfo('Horário', `Mensagem automática recente; IA bloqueada até reabrir ou encerrar o intervalo (${chatKey}).`);
+            return;
           }
+        }
+
+        const aiOn = await isAiEnabled();
+        if (!aiOn) {
+          logInfo('IA', 'Mensagem recebida, mas a IA está pausada nas configurações.');
           return;
         }
 
