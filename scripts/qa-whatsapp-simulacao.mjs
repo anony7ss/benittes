@@ -23,6 +23,10 @@ let lastToolResult = "";
 let providerFailureText = "";
 let quoteMode = "empty";
 let quoteRaceWon = false;
+let lastQuoteResponse = null;
+const quoteRpcCalls = [];
+let ownerPhone = null;
+const ownerOutboxRows = [];
 let createdWorkOrders = [];
 let quoteUpdates = [];
 const useRealProvider = process.env.QA_REAL_PROVIDER === "1";
@@ -103,7 +107,7 @@ const server = createServer(async (req, res) => {
 
   if (url.pathname.startsWith("/rest/v1/whatsapp_bot_session")) {
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ ...session, owner_phone: null, notify_on_quote_response: true, automations_enabled: true }));
+    res.end(JSON.stringify({ ...session, owner_phone: ownerPhone, notify_on_quote_response: true, automations_enabled: true }));
     return;
   }
   if (url.pathname.startsWith("/rest/v1/workshop_settings")) {
@@ -131,7 +135,9 @@ const server = createServer(async (req, res) => {
     return;
   }
   if (url.pathname.startsWith("/rest/v1/whatsapp_outbox") && req.method === "POST") {
-    const batch = JSON.parse(rawBody || "[]");
+    const body = JSON.parse(rawBody || "[]");
+    const batch = Array.isArray(body) ? body : [body];
+    ownerOutboxRows.push(...batch.filter((row) => String(row.kind || "").startsWith("owner_")));
     reminderOutboxBatches.push(batch);
     const inserted = batch.flatMap((row) => {
       if (reminderOutboxKeys.has(row.dedupe_key)) return [];
@@ -140,6 +146,40 @@ const server = createServer(async (req, res) => {
     });
     res.writeHead(201, { "Content-Type": "application/json" });
     res.end(JSON.stringify(inserted));
+    return;
+  }
+  if (url.pathname === "/rest/v1/rpc/process_whatsapp_quote_response" && req.method === "POST") {
+    const body = JSON.parse(rawBody || "{}");
+    quoteRpcCalls.push(body);
+    const decision = body.p_decision;
+    const alreadyProcessed = quoteMode === "race" || quoteMode === "already-approved";
+    const details = alreadyProcessed
+      ? { ...(lastQuoteResponse?.details || body.p_response_details), aprovacao: decision }
+      : body.p_response_details;
+    let workOrder = createdWorkOrders.find((item) => item.quote_id === body.p_quote_id) || null;
+    if (decision === "aprovado" && !workOrder) {
+      workOrder = { id: "qa-os-1", reference: "OS-QA-1", quote_id: body.p_quote_id, details: body.p_work_order_details };
+      createdWorkOrders.push(workOrder);
+    }
+    lastQuoteResponse = {
+      id: body.p_quote_id,
+      phone: "5551999990000",
+      reference: "ORC-QA-1",
+      vehicle_plate: "ABC1D23",
+      total: 180,
+      status: decision === "aprovado" ? "concluido" : "cancelado",
+      details,
+      customer_name: "Cliente QA",
+    };
+    const result = {
+      ok: true,
+      already_processed: alreadyProcessed,
+      quote: { id: body.p_quote_id, status: lastQuoteResponse.status, details },
+      work_order: decision === "aprovado" ? { id: workOrder?.id, reference: workOrder?.reference } : null,
+      work_order_disabled: false,
+    };
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(result));
     return;
   }
   if (url.pathname.startsWith("/rest/v1/quotes")) {
@@ -171,6 +211,9 @@ const server = createServer(async (req, res) => {
           details: { aprovacao: "pendente", items: [{ id: "item-1", name: "Troca de óleo", qty: 1, unit_price: 180, approved: true }] },
           total: 180, reference: "ORC-QA-1", customer_name: "Cliente QA", vehicle_plate: "ABC1D23",
         }];
+    if (lastQuoteResponse && ["already-approved", "race"].includes(quoteMode)) {
+      quotes[0] = { ...quotes[0], ...lastQuoteResponse };
+    }
     if (quoteMode === "race" && quoteRaceWon) {
       quotes[0].status = "concluido";
       quotes[0].details = {
@@ -373,16 +416,19 @@ try {
   quoteMode = "ambiguous";
   const ambiguousQuote = await responderOrcamento({ decisao: "aprovado" }, { telefone: "5551999990000" });
   assert.equal(ambiguousQuote.ambiguo, true, "não aprova quando há mais de um orçamento pendente");
-  assert.equal(quoteUpdates.length, 0, "ambiguidade não altera os orçamentos");
+  assert.equal(quoteRpcCalls.length, 0, "ambiguidade não altera os orçamentos");
 
   quoteMode = "approval";
+  ownerPhone = "5551999990000";
   const approvedQuote = await responderOrcamento({ decisao: "aprovado" }, { telefone: "5551999990000" });
   assert.equal(approvedQuote.ok, true, "registra aprovação inequívoca no banco simulado");
   assert.equal(approvedQuote.os_criada, true, "abre OS no banco simulado após aprovação");
   assert.match(approvedQuote.ficha_url, /^https?:\/\/[^/]+\/f\/[A-Za-z0-9_-]{10}$/, "aprovação fornece link curto e não expõe token longo");
-  assert.match(String(quoteUpdates.at(-1)?.details?.public_short_token || ""), /^[A-Za-z0-9_-]{10}$/, "token curto da ficha fica salvo no orçamento");
+  assert.match(String(quoteRpcCalls.at(-1)?.p_response_details?.public_short_token || ""), /^[A-Za-z0-9_-]{10}$/, "token curto da ficha fica salvo no orçamento");
   assert.equal(createdWorkOrders.length, 1, "uma OS foi criada, sem duplicação");
   assert.equal(createdWorkOrders[0].quote_id, "qa-quote-1", "OS mantém vínculo com o orçamento aprovado");
+  assert.equal(ownerOutboxRows.length, 0, "não enfileira uma segunda mensagem no mesmo número do cliente");
+  ownerPhone = null;
 
   quoteMode = "already-approved";
   const repeatedApproval = await responderOrcamento({ decisao: "aprovado" }, { telefone: "5551999990000" });
@@ -405,9 +451,19 @@ try {
   assert.equal(unknownStatus.encontrou, false, "consulta de OS sem registro retorna vazio sem inventar status");
 
   quoteMode = "approval";
+  ownerPhone = "5551999990000";
+  const callsBeforeWhatsAppApproval = modelRequests;
+  const whatsappApproval = await simulate("Aprovar", "qa-whatsapp-approval");
+  assert.equal(modelRequests, callsBeforeWhatsAppApproval, "aprovação do orçamento usa fluxo determinístico sem esperar a IA");
+  assert.equal(whatsappApproval.filter((item) => typeof item.payload.text === "string").length, 1, "aprovação envia uma única confirmação textual");
+  assert.equal(whatsappApproval.filter((item) => item.payload.react?.text === "✅").length, 1, "aprovação reage com ✅ sem emitir reações duplicadas");
+  assert.match(whatsappApproval.find((item) => item.payload.text)?.payload.text || "", /Orçamento aprovado/);
+  assert.equal(ownerOutboxRows.length, 0, "aprovação não duplica aviso quando cliente e responsável são o mesmo número");
   const refusedQuote = await responderOrcamento({ decisao: "recusado", motivo: "QA" }, { telefone: "5551999990000" });
   assert.equal(refusedQuote.ok, true, "registra recusa no banco simulado");
   assert.equal(createdWorkOrders.length, 1, "recusar orçamento não cria OS");
+  assert.equal(ownerOutboxRows.length, 0, "não cria aviso de equipe quando o número responsável é o próprio cliente");
+  ownerPhone = null;
   quoteMode = "empty";
 
   const closedNow = await verificarOficinaFechadaAgora();

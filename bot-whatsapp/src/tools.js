@@ -3,7 +3,7 @@ import { supabase } from './supabase.js';
 import config from './config.js';
 import { obterVariacoesTelefone, normalizarTelefoneBR } from './phone-utils.js';
 import { getBotSessionRuntimeConfig, pausarIaParaContato } from './web-sync.js';
-import { logAction, logLatency, logWarn } from './terminal.js';
+import { logAction, logInfo, logLatency, logWarn } from './terminal.js';
 
 const STATUS_LABELS = {
   novo: 'Novo / Recebido',
@@ -152,6 +152,55 @@ function hasFinalApprovalPrice(record) {
     && approved.every((item) => positiveAmount(item?.unit_price) !== null);
 }
 
+function montarDetalhesOSOrcamento(quote, details = quote?.details || {}) {
+  const items = Array.isArray(details.items)
+    ? details.items.slice(0, 200).flatMap((value) => {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+        const name = typeof value.name === 'string' ? value.name.trim().slice(0, 180) : '';
+        const qty = Number(value.qty ?? 1);
+        const unitPrice = Number(value.unit_price ?? 0);
+        if (!name || !Number.isInteger(qty) || qty < 1 || qty > 1000 || !Number.isFinite(unitPrice) || unitPrice <= 0 || value.approved === false) return [];
+        return [{
+          ...(typeof value.id === 'string' ? { id: value.id.slice(0, 100) } : {}),
+          name,
+          type: value.type === 'peca' ? 'peca' : 'servico',
+          qty,
+          unit_price: unitPrice,
+          ...(typeof value.service_id === 'string' ? { service_id: value.service_id.slice(0, 100) } : {}),
+        }];
+      })
+    : [];
+  const output = {
+    aprovacao: 'aprovado',
+    aprovado_em: details.aprovado_em || hojeEmSaoPaulo(),
+    orcamento_id: quote.id,
+    origem: 'orcamento_aprovado',
+    price_pending: false,
+    items,
+  };
+  for (const key of ['service_id', 'pricing_mode', 'pricing_rule_id', 'marca', 'modelo', 'ano']) {
+    const value = details[key];
+    if (typeof value === 'string' && value.trim()) output[key] = value.slice(0, 180);
+  }
+  return output;
+}
+
+async function processarRespostaOrcamentoAtomica(quote, decision, responseDetails) {
+  const { data, error } = await supabase.rpc('process_whatsapp_quote_response', {
+    p_quote_id: quote.id,
+    p_decision: decision,
+    p_response_details: responseDetails,
+    p_work_order_details: decision === 'aprovado' ? montarDetalhesOSOrcamento(quote, responseDetails) : {},
+  });
+  if (error) throw error;
+  if (!data?.ok) return data || { ok: false };
+  return {
+    ...data,
+    quote: { ...quote, ...(data.quote || {}) },
+    work_order: data.work_order || null,
+  };
+}
+
 function phoneMatchesVariations(rawPhone, variations) {
   const clean = String(rawPhone || '').replace(/\D/g, '');
   if (!clean) return false;
@@ -182,15 +231,27 @@ async function notifyOwner(type, values, fallback) {
     if (!category || botCfg[category.enabled] === false) return false;
     const ownerPhone = normalizarTelefoneBR(botCfg?.owner_phone || '');
     if (!ownerPhone) return false;
+    // Não duplique no chat do próprio cliente a confirmação que ele acabou de
+    // receber. Isso também evita um segundo envio pelo dispositivo vinculado.
+    const contactPhone = normalizarTelefoneBR(values?.telefone || '');
+    if (type === 'quote' && contactPhone && phoneMatchesVariations(ownerPhone, obterVariacoesTelefone(contactPhone))) {
+      logInfo('Aviso oficina', 'Aviso de orçamento omitido: responsável e cliente são o mesmo número.');
+      return false;
+    }
     const message = applyMessageTemplate(botCfg?.[category.template], { oficina: config.workshopName, ...values }) || fallback;
     if (!message) return false;
+    const dedupeKey = type === 'quote' && values?.orcamento_id
+      ? `quote-response:${String(values.orcamento_id).slice(0, 160)}:${String(values.decisao || '').toLowerCase().slice(0, 20)}`
+      : null;
     const { error } = await supabase.from('whatsapp_outbox').insert({
       phone: ownerPhone,
       message,
       kind: category.kind,
       status: 'pending',
+      ...(dedupeKey ? { dedupe_key: dedupeKey } : {}),
     });
     if (error) {
+      if (dedupeKey && error.code === '23505') return true;
       logWarn('Aviso oficina', `Não foi possível enfileirar aviso (${type}): ${error.message}`);
       return false;
     }
@@ -363,122 +424,6 @@ export async function consultarStatusOS({ placa = '' }, context = {}) {
   };
 }
 
-async function criarOSParaOrcamentoAprovado(quote) {
-  const quoteDetails = quote.details && typeof quote.details === 'object' && !Array.isArray(quote.details)
-    ? quote.details
-    : {};
-  const marcarVinculo = async (order) => {
-    if (!order?.id) return order;
-    const { error } = await supabase
-      .from('quotes')
-      .update({ details: {
-        ...quoteDetails,
-        aprovacao: 'aprovado',
-        os_gerada: true,
-        os_id: String(order.id),
-        os_gerada_em: quoteDetails.os_gerada_em || hojeEmSaoPaulo(),
-      } })
-      .eq('id', quote.id)
-      .eq('status', 'concluido');
-    if (error) logWarn('Orçamento', `OS encontrada, mas não foi possível salvar o vínculo no orçamento: ${error.message}`);
-    return order;
-  };
-
-  const { data: linked, error: linkedError } = await supabase
-    .from('work_orders')
-    .select('id,reference')
-    .eq('quote_id', quote.id)
-    .limit(1)
-    .maybeSingle();
-  if (linkedError) throw linkedError;
-  if (linked?.id) return marcarVinculo({ id: String(linked.id), reference: linked.reference || null });
-
-  const { data: legacy, error: legacyError } = await supabase
-    .from('work_orders')
-    .select('id,reference')
-    .contains('details', { orcamento_id: quote.id })
-    .limit(1)
-    .maybeSingle();
-  if (legacyError) throw legacyError;
-  if (legacy?.id) return marcarVinculo({ id: String(legacy.id), reference: legacy.reference || null });
-
-  const { data: settings, error: settingsError } = await supabase
-    .from('workshop_settings')
-    .select('value')
-    .eq('key', 'estabelecimento')
-    .maybeSingle();
-  if (settingsError) throw settingsError;
-  if (settings?.value?.details?.criar_os_automaticamente === false) return { disabled: true };
-
-  const total = Number(quote.total ?? 0);
-  if (!Number.isFinite(total) || total <= 0 || total > 10_000_000) {
-    throw new Error('O orçamento aprovado não tem um total válido para gerar a OS.');
-  }
-
-  const items = Array.isArray(quoteDetails.items)
-    ? quoteDetails.items.slice(0, 200).flatMap((value) => {
-        if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
-        const item = value;
-        if (item.approved === false) return [];
-        const name = typeof item.name === 'string' ? item.name.trim().slice(0, 180) : '';
-        const qty = Number(item.qty ?? 1);
-        const unitPrice = Number(item.unit_price ?? 0);
-        if (!name || !Number.isInteger(qty) || qty < 1 || qty > 1000 || !Number.isFinite(unitPrice) || unitPrice <= 0) return [];
-        return [{
-          ...(typeof item.id === 'string' ? { id: item.id.slice(0, 100) } : {}),
-          name,
-          type: item.type === 'peca' ? 'peca' : 'servico',
-          qty,
-          unit_price: unitPrice,
-          ...(typeof item.service_id === 'string' ? { service_id: item.service_id.slice(0, 100) } : {}),
-        }];
-      })
-    : [];
-  const orderDetails = {
-    aprovacao: 'aprovado',
-    aprovado_em: quoteDetails.aprovado_em || hojeEmSaoPaulo(),
-    orcamento_id: quote.id,
-    origem: 'orcamento_aprovado',
-    price_pending: false,
-    items,
-  };
-  for (const key of ['service_id', 'pricing_mode', 'pricing_rule_id', 'marca', 'modelo', 'ano']) {
-    const value = quoteDetails[key];
-    if (typeof value === 'string' && value.trim()) orderDetails[key] = value.slice(0, 180);
-  }
-
-  const { data: created, error: createError } = await supabase
-    .from('work_orders')
-    .insert({
-      quote_id: quote.id,
-      client_id: quote.client_id || null,
-      vehicle_id: quote.vehicle_id || null,
-      reference: String(quote.reference || 'Ordem de Serviço').trim().slice(0, 80) || 'Ordem de Serviço',
-      notes: quote.notes || null,
-      total,
-      status: 'novo',
-      customer_name: quote.customer_name || null,
-      phone: quote.phone || null,
-      vehicle_plate: quote.vehicle_plate || null,
-      created_by: quote.created_by || null,
-      details: orderDetails,
-    })
-    .select('id,reference')
-    .maybeSingle();
-  if (createError || !created?.id) {
-    const { data: raced } = await supabase
-      .from('work_orders')
-      .select('id,reference')
-      .eq('quote_id', quote.id)
-      .limit(1)
-      .maybeSingle();
-    if (raced?.id) return marcarVinculo({ id: String(raced.id), reference: raced.reference || null });
-    throw createError || new Error('Não foi possível criar a OS do orçamento aprovado.');
-  }
-
-  return marcarVinculo({ id: String(created.id), reference: created.reference || null });
-}
-
 async function respostaOrcamentoJaProcessada(quote, isApproved) {
   const expectedDecision = isApproved ? 'aprovado' : 'recusado';
   if (quote?.details?.aprovacao !== expectedDecision) return null;
@@ -486,7 +431,9 @@ async function respostaOrcamentoJaProcessada(quote, isApproved) {
   let workOrderError = null;
   if (isApproved) {
     try {
-      workOrder = await criarOSParaOrcamentoAprovado(quote);
+      const result = await processarRespostaOrcamentoAtomica(quote, expectedDecision, quote.details);
+      if (!result?.ok) throw new Error('Não foi possível recuperar o vínculo da OS.');
+      workOrder = result.work_order || (result.work_order_disabled ? { disabled: true } : null);
     } catch (error) {
       workOrderError = error?.message || String(error);
       logWarn('Orçamento', `Decisão já registrada; a OS ainda precisa de atenção: ${workOrderError}`);
@@ -680,6 +627,7 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
     logAction('Orçamento OS', `${pendingOs.reference} (${pendingOs.vehicle_plate || phone}) -> ${isApproved ? 'APROVADO' : 'RECUSADO'}`);
     const ownerAlertStartedAt = performance.now();
     const ownerAlerted = await notifyOwner('quote', {
+      orcamento_id: pendingOs.id,
       nome: pendingOs.customer_name || phone,
       telefone: phone,
       placa: pendingOs.vehicle_plate || '—',
@@ -731,110 +679,59 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
       ...(isApproved ? { aprovado_em: today } : { recusado_em: today, motivo_recusa: motivo || null }),
       respondido_via: 'whatsapp',
     };
-    const nextStatus = isApproved ? 'concluido' : 'cancelado';
-
     const decisionWriteStartedAt = performance.now();
-    const { data, error } = await supabase
-      .from('quotes')
-      .update({ status: nextStatus, details: nextDetails })
-      .eq('id', pendingQuote.id)
-      .eq('status', pendingQuote.status)
-      .select('id')
-      .maybeSingle();
-    logLatency('Orçamento / salvar decisão', performance.now() - decisionWriteStartedAt);
-
-    if (error) {
-      logWarn('Orçamento', `Falha ao gravar aprovação: ${error.message}`);
-      return { ok: false, indisponivel: true, erro: 'Não foi possível salvar a resposta agora.' };
+    let transaction;
+    try {
+      transaction = await processarRespostaOrcamentoAtomica(pendingQuote, isApproved ? 'aprovado' : 'recusado', nextDetails);
+    } catch (error) {
+      logWarn('Orçamento', `Falha ao registrar decisão e criar OS na mesma transação: ${error?.message || error}`);
+      logLatency('Orçamento / transação falhou', performance.now() - decisionWriteStartedAt);
+      return { ok: false, indisponivel: true, erro: 'Não consegui confirmar agora. Tente novamente em instantes.' };
     }
-    if (!data) {
-      // Um retry pode chegar depois de outra execução já ter gravado a decisão.
-      // Releia por ID e devolva o estado efetivo, sem duplicar aviso à equipe.
-      const { data: latestQuote, error: latestQuoteError } = await supabase
-        .from('quotes')
-        .select('id,phone,reference,vehicle_plate,total,status,details,customer_name,valid_until,client_id,vehicle_id,created_by,notes')
-        .eq('id', pendingQuote.id)
-        .maybeSingle();
-      if (latestQuoteError) {
-        logWarn('Orçamento', `Não foi possível confirmar uma resposta concorrente: ${latestQuoteError.message}`);
-        return { ok: false, indisponivel: true, erro: 'Não foi possível confirmar a resposta agora.' };
-      }
-      if (latestQuote?.details?.aprovacao !== (isApproved ? 'aprovado' : 'recusado')) {
-        return { ok: false, erro: 'Este orçamento já recebeu uma resposta diferente.' };
-      }
-      let workOrder = null;
-      let workOrderError = null;
-      if (isApproved) {
-        try {
-          workOrder = await criarOSParaOrcamentoAprovado(latestQuote);
-        } catch (error) {
-          workOrderError = error?.message || String(error);
-          logWarn('Orçamento', `A resposta já estava registrada, mas não foi possível confirmar a OS vinculada: ${workOrderError}`);
-        }
-      }
-      const shortToken = String(latestQuote.details?.public_short_token || '');
-      return {
-        ok: true,
-        ja_registrada: true,
-        tipo: 'Orçamento',
-        servico: latestQuote.reference,
-        placa: latestQuote.vehicle_plate,
-        valor: positiveAmount(latestQuote.total) ? moneyBR(latestQuote.total) : null,
-        decisao: isApproved ? 'aprovado' : 'recusado',
-        novo_status: STATUS_LABELS[latestQuote.status] || latestQuote.status,
-        os_criada: Boolean(workOrder?.id),
-        os_id: workOrder?.id || null,
-        os_erro: workOrderError,
-        ficha_url: /^[A-Za-z0-9_-]{10}$/.test(shortToken) ? `${config.publicSiteUrl}/f/${shortToken}` : null,
-      };
+    logLatency('Orçamento / decisão e OS na transação', performance.now() - decisionWriteStartedAt);
+    if (!transaction?.ok) {
+      if (transaction?.conflict) return { ok: false, erro: 'Este orçamento já recebeu uma resposta diferente.' };
+      return { ok: false, encontrou: false, erro: 'Não encontrei o orçamento pendente para registrar a resposta.' };
     }
 
-    let workOrder = null;
-    let workOrderError = null;
-    const workOrderStartedAt = performance.now();
-    if (isApproved) {
-      try {
-        workOrder = await criarOSParaOrcamentoAprovado({ ...pendingQuote, details: nextDetails });
-      } catch (error) {
-        workOrderError = error?.message || String(error);
-        logWarn('Orçamento', `Aprovação registrada, mas a criação automática da OS falhou: ${workOrderError}`);
-      }
-    }
-    if (isApproved) logLatency('Orçamento / gerar OS', performance.now() - workOrderStartedAt, `criada ${workOrder?.id ? 'sim' : 'não'}`);
-
-    logAction('Orçamento', `${pendingQuote.reference} (${pendingQuote.vehicle_plate || phone}) -> ${isApproved ? 'APROVADO' : 'RECUSADO'}${workOrder?.id ? `; OS ${workOrder.reference || workOrder.id} criada` : ''}`);
+    const finalQuote = transaction.quote || pendingQuote;
+    const workOrder = transaction.work_order;
     const ownerAlertStartedAt = performance.now();
-    const ownerAlerted = await notifyOwner('quote', {
-      nome: pendingQuote.customer_name || phone,
+    void notifyOwner('quote', {
+      orcamento_id: pendingQuote.id,
       telefone: phone,
+      nome: pendingQuote.customer_name || phone,
       placa: pendingQuote.vehicle_plate || '—',
       servico: pendingQuote.reference,
       valor: positiveAmount(pendingQuote.total) ? moneyBR(pendingQuote.total) : 'A definir',
       decisao: isApproved ? 'APROVADO ✅' : 'RECUSADO ❌',
-    }, `🔔 *Resposta de Orçamento*\n` +
+    }, `Resposta de orçamento: ${isApproved ? 'aprovado' : 'recusado'}\n` +
       `Cliente: ${pendingQuote.customer_name || phone}\n` +
       `Veículo: ${pendingQuote.vehicle_plate || '—'}\n` +
       `Serviço: ${pendingQuote.reference}\n` +
-      `Valor: ${positiveAmount(pendingQuote.total) ? moneyBR(pendingQuote.total) : 'A definir'}\n` +
-      `Decisão: *${isApproved ? 'APROVADO ✅' : 'RECUSADO ❌'}*`);
-    logLatency('Orçamento / enfileirar aviso', performance.now() - ownerAlertStartedAt, `ativo ${ownerAlerted ? 'sim' : 'não'}`);
+      `Valor: ${positiveAmount(pendingQuote.total) ? moneyBR(pendingQuote.total) : 'A definir'}`).then((ownerAlerted) => {
+        logLatency('Orçamento / aviso em segundo plano', performance.now() - ownerAlertStartedAt, `ativo ${ownerAlerted ? 'sim' : 'não'}`);
+      }).catch((error) => logWarn('Orçamento', `Aviso à oficina falhou sem alterar a decisão: ${error?.message || error}`));
+
+    logAction('Orçamento', `${pendingQuote.reference} (${pendingQuote.vehicle_plate || phone}) -> ${isApproved ? 'APROVADO' : 'RECUSADO'}${workOrder?.id ? `; OS ${workOrder.reference || workOrder.id} criada` : ''}`);
     logLatency('Orçamento / aprovação concluída', performance.now() - approvalStartedAt);
 
     return {
       ok: true,
+      ja_registrada: transaction.already_processed === true,
       tipo: 'Orçamento',
       servico: pendingQuote.reference,
       placa: pendingQuote.vehicle_plate,
       valor: positiveAmount(pendingQuote.total) ? moneyBR(pendingQuote.total) : null,
       valor_definido: positiveAmount(pendingQuote.total) !== null,
       decisao: isApproved ? 'aprovado' : 'recusado',
-      novo_status: STATUS_LABELS[nextStatus] || nextStatus,
+      novo_status: STATUS_LABELS[finalQuote.status] || finalQuote.status,
       os_criada: Boolean(workOrder?.id),
       os_id: workOrder?.id || null,
       os_reference: workOrder?.reference || null,
-      os_automatica_desativada: workOrder?.disabled === true,
-      os_erro: workOrderError,
-      aviso_oficina: ownerAlerted,
+      os_automatica_desativada: transaction.work_order_disabled === true,
+      os_erro: null,
+      aviso_oficina: null,
       ficha_url: `${String(config.publicSiteUrl || 'https://benittesoficina.com.br').replace(/\/$/, '')}/f/${publicShortToken}`,
     };
   }

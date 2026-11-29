@@ -1,8 +1,8 @@
 import OpenAI from 'openai';
 import config from './config.js';
-import { ferramentasSchema, executarFerramenta, responderOrcamento } from './tools.js';
+import { ferramentasSchema, executarFerramenta } from './tools.js';
 import { getHistory, addMessage } from './memory.js';
-import { sendHumanizedMessage, sendHumanizedVoice, reactToMessage } from './queue.js';
+import { sendHumanizedMessage, sendHumanizedVoice } from './queue.js';
 import { verificarSegurancaEntrada, verificarSegurancaSaida } from './guardrails.js';
 import {
   logIncoming,
@@ -26,6 +26,7 @@ import { setAiStatus } from './ai-status.js';
 import { createCircuitBreaker } from './circuit-breaker.js';
 import { getBotSessionRuntimeConfig, isChatAiPaused, registrarMensagemChat } from './web-sync.js';
 import { downloadMediaBuffer } from './media-cache.js';
+import { detectarDecisaoDeOrcamento, mensagemTemDecisaoExplicita, processarFluxoDecisaoOrcamento } from './quote-flow.js';
 
 const MAX_TOOL_ARGUMENT_CHARS = 12_000;
 const MAX_TOOL_CALLS_PER_TURN = 4;
@@ -380,45 +381,6 @@ async function extrairTextoParaDecisaoDeOrcamento(message, socket) {
   return { text: '[Áudio recebido sem transcrição]', isAudio: true, mediaType: 'audio' };
 }
 
-function detectarDecisaoDeOrcamento(text) {
-  const original = String(text || '').trim();
-  const normalized = original
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!normalized) return null;
-
-  // Perguntas sobre como aprovar não são uma autorização para executar o serviço.
-  if (original.endsWith('?') || /^(como|o que|quando|qual|posso|poderia|seria possivel)\b/.test(normalized)) {
-    return null;
-  }
-
-  // Hesitation and clarification requests are never converted into an approval or refusal.
-  if (/\b(talvez|duvida|nao sei|vou pensar|vou verificar|vou consultar|depois|mais tarde|ainda nao|posso confirmar)\b/.test(normalized)) {
-    return null;
-  }
-
-  const explicitRefusal =
-    /^(nao|negativo|recuso|recusado|nao quero|nao obrigado|nao obrigada)$/.test(normalized) ||
-    /\bnao (?:aprovo|aprovar|aceito|autorizo|confirmo|concordo|quero (?:aprovar|fazer|executar|seguir|esse servico|esse orcamento)|pode (?:fazer|executar|seguir|iniciar)|vou (?:aceitar|aprovar|autorizar|fazer|executar|seguir))\b/.test(normalized) ||
-    /\b(?:recuso|recusado|recusar|cancelo|cancele|cancela|desisto|pode cancelar|vamos cancelar|melhor nao)\b/.test(normalized) ||
-    /\b(?:deixa pra la|deixe pra la|nao precisa)\b/.test(normalized);
-  const explicitApproval =
-    /\b(?:aprovar|aprovo|aprovado|aprovada|aceito|aceita|autorizo|confirmo|concordo|fechado|combinado|de acordo|pode fazer|pode executar|pode seguir|pode prosseguir|pode tocar|pode iniciar|pode comecar|manda ver)\b/.test(normalized);
-
-  if (explicitApproval && explicitRefusal) return null;
-  if (explicitRefusal) return 'recusado';
-  if (explicitApproval) return 'aprovado';
-
-  if (/^(?:sim|s|ok|okay|sim obrigado|sim obrigada|ok obrigado|ok obrigada|aceito|aceita|aprovo|aprovado|aprovada|autorizo|confirmo|fechado|combinado)(?: por favor)?$/.test(normalized)) {
-    return 'aprovado';
-  }
-  return null;
-}
-
 export async function processarMensagemComIA({ socket, message, jid, telefone, nomeCliente, botConfig: providedBotConfig = null, messageLoggedBeforeAi = false }) {
   if (!isSafeWhatsAppJid(jid)) return;
 
@@ -482,91 +444,18 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
       return;
     }
 
+    const approvalDecision = detectarDecisaoDeOrcamento(cleanText);
     if (responseMode === 'quote_only') {
-      const decision = detectarDecisaoDeOrcamento(cleanText);
-      if (!decision) {
+      if (!approvalDecision) {
         logInfo('IA Silenciosa', `Mensagem sem decisão clara de orçamento ignorada para ${telefone || jid}.`);
         logLatency('Atendimento / modo apenas orçamento', performance.now() - enqueuedAt, `fila ${Math.round(chatQueueWaitMs)}ms`);
         return;
       }
-
-      let result;
-      try {
-        result = await responderOrcamento({ decisao: decision }, {
-          telefone,
-          nome: nomeCliente,
-          jid,
-        });
-      } catch (error) {
-        logError('Orçamento', `Falha inesperada ao registrar a resposta: ${error?.message || error}`);
-        logLatency('Atendimento / falha na decisão de orçamento', performance.now() - enqueuedAt, `fila ${Math.round(chatQueueWaitMs)}ms`);
-        return;
-      }
-      if (result?.ok) {
-        void reactToMessage(socket, message.key, decision === 'aprovado' ? '✅' : '❌').catch(() => {});
-        logAction('Orçamento', `Resposta ${decision} registrada sem mensagem ao cliente (${telefone || jid}).`);
-      } else {
-        logInfo('Orçamento', `Nenhuma resposta ${decision} foi registrada (${telefone || jid}).`);
-      }
-      logLatency('Atendimento / decisão de orçamento', performance.now() - enqueuedAt, `fila ${Math.round(chatQueueWaitMs)}ms`);
+      await processarFluxoDecisaoOrcamento({ socket, message, jid, telefone, nomeCliente, texto: cleanText, decisao: approvalDecision, apenasDecisao: true });
       return;
     }
-
-    const approvalDecision = detectarDecisaoDeOrcamento(cleanText);
-    const hasExplicitDecision = approvalDecision && /\b(?:aprovar|aprovo|aprovado|aprovada|aceito|aceita|autorizo|confirmo|concordo|recuso|recusado|recusar|cancelo|desisto|manda ver|de acordo|pode fazer|pode executar|pode seguir|pode prosseguir|pode iniciar|pode comecar|pode tocar|nao quero|nao obrigado|nao obrigada|deixa pra la|nao precisa|fechado|combinado)\b/.test(
-      cleanText.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(),
-    );
-    if (hasExplicitDecision) {
-      let result;
-      try {
-        result = await responderOrcamento({ decisao: approvalDecision, servico: cleanText }, { telefone, nome: nomeCliente, jid });
-      } catch (error) {
-        logError('Orçamento', `Falha inesperada ao registrar a resposta: ${error?.message || error}`);
-        try {
-          await sendHumanizedMessage(socket, jid, 'Não consegui confirmar sua resposta agora. Pode tentar novamente em instantes?', { immediate: true });
-        } catch (sendError) {
-          logError('Orçamento', `Também não foi possível enviar o retorno ao cliente: ${sendError?.message || sendError}`);
-        }
-        logLatency('Atendimento / falha na decisão de orçamento', performance.now() - enqueuedAt, `fila ${Math.round(chatQueueWaitMs)}ms`);
-        return;
-      }
-      const reply = result?.ok
-        ? approvalDecision === 'aprovado'
-          ? `*${result.ja_registrada ? 'Aprovação já confirmada' : result.tipo === 'Ordem de Serviço' ? 'Serviço aprovado' : 'Orçamento aprovado'}*${result.servico ? `\n${result.servico}` : ''}${result.ficha_url ? `\n\nAcompanhe sua ficha:\n${result.ficha_url}` : ''}`
-          : `*Recusa registrada*${result.servico ? `\n${result.servico}` : ''}${result.ficha_url ? `\n\nAcompanhe sua ficha:\n${result.ficha_url}` : ''}`
-        : result?.indisponivel
-          ? 'Não consegui confirmar a resposta do orçamento agora. Sua mensagem não foi registrada; tente novamente em instantes.'
-        : result?.ambiguo
-          ? result.mensagem
-          : result?.encontrou === false
-            ? 'Não encontrei um orçamento aguardando aprovação para este número. Envie a placa do veículo ou peça à oficina para reenviar o orçamento por este WhatsApp.'
-            : result?.erro === 'Este orçamento ainda não tem todos os preços definidos. A oficina precisa atualizar o valor antes da aprovação.'
-              ? 'A oficina ainda está atualizando os valores desse orçamento. Assim que estiver pronto, você poderá aprovar por aqui.'
-              : 'Não consegui confirmar essa resposta. Confira se o orçamento ainda está aguardando aprovação ou chame a oficina por aqui.';
-      let sentReply;
-      try {
-        sentReply = await sendHumanizedMessage(socket, jid, reply, { immediate: true, linkPreview: false });
-      } catch (error) {
-        logError('Orçamento', `A resposta foi processada, mas não foi possível enviar a confirmação no WhatsApp: ${error?.message || error}`);
-        return;
-      }
-      if (result?.ok) {
-        void reactToMessage(socket, message.key, approvalDecision === 'aprovado' ? '✅' : '❌').catch(() => {});
-      }
-      void registrarMensagemChat({
-        phone: telefone || jid,
-        direction: 'outgoing',
-        senderName: 'Bot IA',
-        body: reply,
-        messageKey: sentReply?.key?.id || null,
-        insertOnly: true,
-      });
-      if (result?.ok) {
-        logAction('Orçamento', `Resposta ${approvalDecision} registrada diretamente para ${telefone || jid}.`);
-      } else {
-        logWarn('Orçamento', `Não foi possível registrar resposta ${approvalDecision} para ${telefone || jid}: ${result?.mensagem || result?.erro || 'sem orçamento pendente'}`);
-      }
-      logOutgoing(nomeCliente || telefone || jid, reply);
+    if (approvalDecision && mensagemTemDecisaoExplicita(cleanText, approvalDecision)) {
+      await processarFluxoDecisaoOrcamento({ socket, message, jid, telefone, nomeCliente, texto: cleanText, decisao: approvalDecision });
       return;
     }
 
