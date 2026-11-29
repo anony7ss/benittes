@@ -66,6 +66,19 @@ type BotSession = {
   qr_requested?: boolean;
 };
 
+const DEFAULT_AUTO_QUOTE_TEMPLATE = "Olá, {{nome}}! Tudo bem?\n\nA equipe da {{oficina}} preparou esta proposta de serviço:\n\n🔧 Serviço: {{servico}}\n🚗 Veículo: {{veiculo}}\n💰 Valor: {{valor}}\n\nStatus: *Pendente de aprovação*\n\n✅ Para aprovar, responda *APROVAR*.\n❌ Para recusar, responda *RECUSAR*.\n\n{{link}}";
+const LEGACY_AUTO_QUOTE_TEMPLATES = [
+  "Olá, {{nome}}! Aqui é da {{oficina}}. Preparamos o {{servico}} para {{veiculo}} no valor de {{valor}}. Status: *PENDENTE DE APROVAÇÃO*. Para aprovar, responda *APROVAR*. Para recusar, responda *RECUSAR*.",
+  "Olá {{nome}}! Aqui é da {{oficina}}. Preparamos o {{servico}} para {{veiculo}} no valor de {{valor}}. Status: *PENDENTE DE APROVAÇÃO*. Para aprovar, responda *APROVAR*. Para recusar, responda *RECUSAR*. {{link}}",
+];
+
+function getAutoQuoteTemplate(value?: string | null) {
+  const template = value?.trim();
+  return !template || LEGACY_AUTO_QUOTE_TEMPLATES.includes(template)
+    ? DEFAULT_AUTO_QUOTE_TEMPLATE
+    : template;
+}
+
 type BotLog = {
   id: string;
   level: string;
@@ -127,7 +140,7 @@ export function WhatsAppBotView() {
   const [serviceFollowupsEnabled, setServiceFollowupsEnabled] = useState(false);
   const [serviceFollowupDays, setServiceFollowupDays] = useState(90);
   const [serviceFollowupMessage, setServiceFollowupMessage] = useState("Olá, {{nome}}! Já faz um tempo desde o serviço {{servico}} do veículo {{placa}}. Se estiver na hora da próxima revisão, a equipe da {{oficina}} pode ajudar.");
-  const [autoQuoteMessageTemplate, setAutoQuoteMessageTemplate] = useState("Olá, {{nome}}! Aqui é da {{oficina}}. Preparamos o {{servico}} para {{veiculo}} no valor de {{valor}}. Status: *PENDENTE DE APROVAÇÃO*. Para aprovar, responda *APROVAR*. Para recusar, responda *RECUSAR*.");
+  const [autoQuoteMessageTemplate, setAutoQuoteMessageTemplate] = useState(DEFAULT_AUTO_QUOTE_TEMPLATE);
   const [ownerHumanAlertMessage, setOwnerHumanAlertMessage] = useState("🙋 *Atendimento humano solicitado*\nCliente: {{nome}}\nTelefone: {{telefone}}\nMotivo: {{motivo}}");
   const [ownerQuoteAlertMessage, setOwnerQuoteAlertMessage] = useState("🔔 *Resposta de orçamento*\nCliente: {{nome}}\nVeículo: {{placa}}\nServiço: {{servico}}\nValor: {{valor}}\nDecisão: {{decisao}}");
   const [ownerAppointmentAlertMessage, setOwnerAppointmentAlertMessage] = useState("📅 *Novo agendamento via WhatsApp*\nCliente: {{nome}} ({{telefone}})\nServiço: {{servico}}\nData: {{data}} às {{hora}}\nPlaca: {{placa}}");
@@ -174,7 +187,7 @@ export function WhatsAppBotView() {
           setServiceFollowupsEnabled(json.session.service_followups_enabled === true);
           setServiceFollowupDays(json.session.service_followup_days ?? 90);
           setServiceFollowupMessage(json.session.service_followup_message || "Olá, {{nome}}! Já faz um tempo desde o serviço {{servico}} do veículo {{placa}}. Se estiver na hora da próxima revisão, a equipe da {{oficina}} pode ajudar.");
-          setAutoQuoteMessageTemplate(json.session.auto_quote_message_template || "Olá, {{nome}}! Aqui é da {{oficina}}. Preparamos o {{servico}} para {{veiculo}} no valor de {{valor}}. Status: *PENDENTE DE APROVAÇÃO*. Para aprovar, responda *APROVAR*. Para recusar, responda *RECUSAR*.");
+          setAutoQuoteMessageTemplate(getAutoQuoteTemplate(json.session.auto_quote_message_template));
           setOwnerHumanAlertMessage(json.session.owner_human_alert_message || "🙋 *Atendimento humano solicitado*\nCliente: {{nome}}\nTelefone: {{telefone}}\nMotivo: {{motivo}}");
           setOwnerQuoteAlertMessage(json.session.owner_quote_alert_message || "🔔 *Resposta de orçamento*\nCliente: {{nome}}\nVeículo: {{placa}}\nServiço: {{servico}}\nValor: {{valor}}\nDecisão: {{decisao}}");
           setOwnerAppointmentAlertMessage(json.session.owner_appointment_alert_message || "📅 *Novo agendamento via WhatsApp*\nCliente: {{nome}} ({{telefone}})\nServiço: {{servico}}\nData: {{data}} às {{hora}}\nPlaca: {{placa}}");

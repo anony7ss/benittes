@@ -834,7 +834,13 @@ export async function POST(
             });
             const tipoLabel = resource === "work-orders" ? "Ordem de Serviço" : "Orçamento";
             const configuredTemplate = String(botCfg?.auto_quote_message_template || "").trim();
-            const template = configuredTemplate || "Olá {{nome}}! Aqui é da {{oficina}}. Preparamos o {{servico}} para {{veiculo}} no valor de {{valor}}. Status: *PENDENTE DE APROVAÇÃO*. Para aprovar, responda *APROVAR*. Para recusar, responda *RECUSAR*. {{link}}";
+            const legacyTemplates = [
+              "Olá, {{nome}}! Aqui é da {{oficina}}. Preparamos o {{servico}} para {{veiculo}} no valor de {{valor}}. Status: *PENDENTE DE APROVAÇÃO*. Para aprovar, responda *APROVAR*. Para recusar, responda *RECUSAR*.",
+              "Olá {{nome}}! Aqui é da {{oficina}}. Preparamos o {{servico}} para {{veiculo}} no valor de {{valor}}. Status: *PENDENTE DE APROVAÇÃO*. Para aprovar, responda *APROVAR*. Para recusar, responda *RECUSAR*. {{link}}",
+            ];
+            const template = !configuredTemplate || legacyTemplates.includes(configuredTemplate)
+              ? "Olá, {{nome}}! Tudo bem?\n\nA equipe da {{oficina}} preparou esta proposta de serviço:\n\n🔧 Serviço: {{servico}}\n🚗 Veículo: {{veiculo}}\n💰 Valor: {{valor}}\n\nStatus: *Pendente de aprovação*\n\n✅ Para aprovar, responda *APROVAR*.\n❌ Para recusar, responda *RECUSAR*.\n\n{{link}}"
+              : configuredTemplate;
             const publicToken = String(created.details?.public_token || "");
             const publicBaseUrl = String(process.env.PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_SITE_URL || request.nextUrl.origin).replace(/\/$/, "");
             const quoteLink = approvalMode === "link" && /^[a-f0-9]{64}$/i.test(publicToken)

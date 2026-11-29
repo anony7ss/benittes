@@ -489,6 +489,7 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
         jid,
       });
       if (result?.ok) {
+        void reactToMessage(socket, message.key, decision === 'aprovado' ? '✅' : '❌').catch(() => {});
         logAction('Orçamento', `Resposta ${decision} registrada sem mensagem ao cliente (${telefone || jid}).`);
       } else {
         logInfo('Orçamento', `Nenhuma resposta ${decision} foi registrada (${telefone || jid}).`);
@@ -503,17 +504,20 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
     );
     if (hasExplicitDecision) {
       const result = await responderOrcamento({ decisao: approvalDecision, servico: cleanText }, { telefone, nome: nomeCliente, jid });
+      if (result?.ok) {
+        void reactToMessage(socket, message.key, approvalDecision === 'aprovado' ? '✅' : '❌').catch(() => {});
+      }
       const reply = result?.ok
-        ? `Pronto! Registrei sua ${approvalDecision === 'aprovado' ? 'aprovação' : 'recusa'} do ${result.tipo === 'Ordem de Serviço' ? 'serviço' : 'orçamento'}${result.servico ? ` *${result.servico}*` : ''}. ${!result.aviso_oficina
-          ? 'O registro foi salvo, mas o aviso automático à equipe não foi confirmado; entre em contato com a oficina para garantir o acompanhamento.'
+        ? `${approvalDecision === 'aprovado' ? '✅ *Aprovação confirmada*' : '❌ *Recusa registrada*'}\n\n${result.tipo === 'Ordem de Serviço' ? 'Ordem de serviço' : 'Orçamento'}${result.servico ? `: ${result.servico}` : ''}.\n\n${!result.aviso_oficina
+          ? 'Sua resposta foi registrada, mas não consegui confirmar o aviso à equipe. Entre em contato com a oficina para garantir o acompanhamento.'
           : approvalDecision === 'aprovado'
           ? result.os_criada
-            ? `A ordem de serviço ${result.os_reference || result.os_id} foi criada e a equipe dará sequência.`
+            ? `A ordem de serviço ${result.os_reference || result.os_id} foi criada. A equipe dará sequência.`
             : result.os_automatica_desativada
               ? 'A equipe dará sequência ao atendimento.'
               : result.os_erro
-                ? 'A aprovação foi registrada. A equipe precisará concluir a abertura da ordem de serviço.'
-                : 'A equipe dará sequência.'
+                ? 'A equipe precisará concluir a abertura da ordem de serviço.'
+                : 'A equipe dará sequência ao atendimento.'
           : 'A equipe foi avisada.'}`
         : result?.indisponivel
           ? 'Não consegui confirmar a resposta do orçamento agora. Sua mensagem não foi registrada; tente novamente em instantes.'
@@ -591,7 +595,6 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
       return;
     }
 
-    void reactToMessage(socket, message.key, '👀').catch(() => {});
     startSpinner('Processando com IA...');
 
     try {

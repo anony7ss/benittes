@@ -148,35 +148,39 @@ export function whatsappApprovalUrl(row: PanelRecord, kind: "orcamento" | "os"):
   const obs = (row.description ?? "").trim();
 
   const lines = [
-    `Olá, ${cliente}! Aqui é da *Benittes Oficina Mecânica*.`,
-    kind === "orcamento"
-      ? "Segue o orçamento para sua aprovação:"
-      : "Segue sua Ordem de Serviço para aprovação:",
-    `• *Serviço:* ${row.title}`,
-    `• *Veículo:* ${veiculo}`,
-    ...(valor ? [`• *Valor:* ${valor}`] : ["• *Valor:* em definição pela equipe da oficina."]),
-    ...(validade ? [`• *Validade:* ${validade}`] : []),
+    `Olá, ${cliente}! Tudo bem?`,
+    "",
+    `A equipe da *Benittes Oficina Mecânica* preparou ${kind === "orcamento" ? "este orçamento" : "esta ordem de serviço"}:`,
+    "",
+    `🔧 *Serviço:* ${row.title}`,
+    `🚗 *Veículo:* ${veiculo}`,
+    valor ? `💰 *Valor:* ${valor}` : "💰 *Valor:* em definição pela equipe da oficina.",
+    ...(validade ? [`📅 *Válido até:* ${validade}`] : []),
+    ...(obs ? [`📝 *Detalhes:* ${obs}`] : []),
+    "",
     ...(hasFinalPrice
-      ? ["• *Status:* Pendente de aprovação"]
-      : ["• *Status:* Em preparação pela oficina"]),
-    ...(obs ? [`• *Detalhes:* ${obs}`] : []),
-    ...(hasFinalPrice
-      ? ["Para aprovar, responda *APROVAR*. Para recusar, responda *RECUSAR*."]
-      : ["Este envio é apenas informativo; a aprovação será solicitada quando o valor final estiver definido."]),
+      ? ["*Aguardando sua resposta*", "", "✅ Para aprovar, responda *APROVAR*.", "❌ Para recusar, responda *RECUSAR*."]
+      : ["A equipe ainda está definindo o valor. Enviaremos o pedido de aprovação quando estiver pronto."]),
   ];
 
   const text = encodeURIComponent(lines.join("\n"));
   return phone ? `https://wa.me/${phone}?text=${text}` : `https://wa.me/?text=${text}`;
 }
 
-export function useModuleRecords(moduleName: string, userId: string) {
+export function useModuleRecords(
+  moduleName: string,
+  userId: string,
+  options: { refreshEveryMs?: number } = {},
+) {
   const [rows, setRows] = useState<PanelRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError("");
+  const load = useCallback(async ({ quiet = false }: { quiet?: boolean } = {}) => {
+    if (!quiet) {
+      setLoading(true);
+      setError("");
+    }
     try {
       const data = await selectRows<PanelRecord>(moduleName, {
         order: "created_at.desc",
@@ -186,13 +190,34 @@ export function useModuleRecords(moduleName: string, userId: string) {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Não foi possível carregar os registros.");
     } finally {
-      setLoading(false);
+      if (!quiet) setLoading(false);
     }
   }, [moduleName]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    const refreshEveryMs = options.refreshEveryMs;
+    if (!refreshEveryMs) return;
+    let refreshing = false;
+    const refresh = () => {
+      if (document.visibilityState !== "visible" || refreshing) return;
+      refreshing = true;
+      void load({ quiet: true }).finally(() => {
+        refreshing = false;
+      });
+    };
+    const timer = window.setInterval(refresh, refreshEveryMs);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [load, options.refreshEveryMs]);
 
   async function saveRecord(editing: PanelRecord | null, payload: Record<string, unknown>) {
     const result = editing

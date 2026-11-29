@@ -103,6 +103,7 @@ export function WorkOrdersView({ session }: { session: { user: { id: string } } 
   const { rows, setRows, loading, error, setError, saveRecord, patchRecord, removeRecord } = useModuleRecords(
     "work-orders",
     session.user.id,
+    { refreshEveryMs: 3000 },
   );
   const { rows: inventoryRows } = useModuleRecords("inventory", session.user.id);
   const {

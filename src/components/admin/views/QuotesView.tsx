@@ -144,6 +144,7 @@ export function QuotesView({ session }: { session: { user: { id: string } } }) {
   const { rows, loading, error, setError, saveRecord, patchRecord, removeRecord } = useModuleRecords(
     "quotes",
     session.user.id,
+    { refreshEveryMs: 3000 },
   );
   const { clients, vehicles, services, priceRules, reload: reloadCatalog } = useClientVehicleCatalog();
   const [query, setQuery] = useState("");
