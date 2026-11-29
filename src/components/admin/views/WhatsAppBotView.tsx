@@ -33,7 +33,6 @@ type BotSession = {
   ai_mode?: string | null;
   ai_model?: string | null;
   ai_enabled?: boolean;
-  response_mode?: "conversational" | "quote_only";
   auto_send_quotes?: boolean;
   automations_enabled?: boolean;
   owner_phone?: string | null;
@@ -43,15 +42,10 @@ type BotSession = {
   appointment_reminders_enabled?: boolean;
   appointment_reminder_minutes?: number;
   appointment_reminder_message?: string | null;
-  quote_followups_enabled?: boolean;
-  quote_followup_hours?: number;
-  quote_followup_message?: string | null;
   service_followups_enabled?: boolean;
   service_followup_days?: number;
   service_followup_message?: string | null;
-  auto_quote_message_template?: string | null;
   owner_human_alert_message?: string | null;
-  owner_quote_alert_message?: string | null;
   owner_appointment_alert_message?: string | null;
   audio_mode?: "direct_request" | "mirror" | "always" | "disabled";
   audio_voice?: string | null;
@@ -65,19 +59,6 @@ type BotSession = {
   bot_enabled?: boolean;
   qr_requested?: boolean;
 };
-
-const DEFAULT_AUTO_QUOTE_TEMPLATE = "Olá, {{nome}}! Tudo bem?\n\nA equipe da {{oficina}} preparou esta proposta de serviço:\n\n🔧 Serviço: {{servico}}\n🚗 Veículo: {{veiculo}}\n💰 Valor: {{valor}}\n\nStatus: *Pendente de aprovação*\n\n✅ Para aprovar, responda *APROVAR*.\n❌ Para recusar, responda *RECUSAR*.\n\n{{link}}";
-const LEGACY_AUTO_QUOTE_TEMPLATES = [
-  "Olá, {{nome}}! Aqui é da {{oficina}}. Preparamos o {{servico}} para {{veiculo}} no valor de {{valor}}. Status: *PENDENTE DE APROVAÇÃO*. Para aprovar, responda *APROVAR*. Para recusar, responda *RECUSAR*.",
-  "Olá {{nome}}! Aqui é da {{oficina}}. Preparamos o {{servico}} para {{veiculo}} no valor de {{valor}}. Status: *PENDENTE DE APROVAÇÃO*. Para aprovar, responda *APROVAR*. Para recusar, responda *RECUSAR*. {{link}}",
-];
-
-function getAutoQuoteTemplate(value?: string | null) {
-  const template = value?.trim();
-  return !template || LEGACY_AUTO_QUOTE_TEMPLATES.includes(template)
-    ? DEFAULT_AUTO_QUOTE_TEMPLATE
-    : template;
-}
 
 type BotLog = {
   id: string;
@@ -125,7 +106,6 @@ export function WhatsAppBotView() {
 
   // Settings form
   const [autoSendQuotes, setAutoSendQuotes] = useState(true);
-  const [responseMode, setResponseMode] = useState<"conversational" | "quote_only">("conversational");
   const [automationsEnabled, setAutomationsEnabled] = useState(false);
   const [ownerPhone, setOwnerPhone] = useState("");
   const [notifyQuote, setNotifyQuote] = useState(true);
@@ -134,15 +114,10 @@ export function WhatsAppBotView() {
   const [appointmentRemindersEnabled, setAppointmentRemindersEnabled] = useState(false);
   const [appointmentReminderMinutes, setAppointmentReminderMinutes] = useState(1440);
   const [appointmentReminderMessage, setAppointmentReminderMessage] = useState("Olá, {{nome}}! Passando para lembrar do seu horário na {{oficina}} em {{data}} às {{hora}}. Serviço: {{servico}}. Se precisar alterar, fale com a equipe.");
-  const [quoteFollowupsEnabled, setQuoteFollowupsEnabled] = useState(false);
-  const [quoteFollowupHours, setQuoteFollowupHours] = useState(24);
-  const [quoteFollowupMessage, setQuoteFollowupMessage] = useState("Olá, {{nome}}! O orçamento {{servico}} da {{oficina}} ainda está aguardando sua resposta. Você pode consultar os detalhes por aqui: {{link}}");
   const [serviceFollowupsEnabled, setServiceFollowupsEnabled] = useState(false);
   const [serviceFollowupDays, setServiceFollowupDays] = useState(90);
   const [serviceFollowupMessage, setServiceFollowupMessage] = useState("Olá, {{nome}}! Já faz um tempo desde o serviço {{servico}} do veículo {{placa}}. Se estiver na hora da próxima revisão, a equipe da {{oficina}} pode ajudar.");
-  const [autoQuoteMessageTemplate, setAutoQuoteMessageTemplate] = useState(DEFAULT_AUTO_QUOTE_TEMPLATE);
   const [ownerHumanAlertMessage, setOwnerHumanAlertMessage] = useState("🙋 *Atendimento humano solicitado*\nCliente: {{nome}}\nTelefone: {{telefone}}\nMotivo: {{motivo}}");
-  const [ownerQuoteAlertMessage, setOwnerQuoteAlertMessage] = useState("🔔 *Resposta de orçamento*\nCliente: {{nome}}\nVeículo: {{placa}}\nServiço: {{servico}}\nValor: {{valor}}\nDecisão: {{decisao}}");
   const [ownerAppointmentAlertMessage, setOwnerAppointmentAlertMessage] = useState("📅 *Novo agendamento via WhatsApp*\nCliente: {{nome}} ({{telefone}})\nServiço: {{servico}}\nData: {{data}} às {{hora}}\nPlaca: {{placa}}");
   const [aiModel, setAiModel] = useState("qwen3.8-flash");
   const [audioMode, setAudioMode] = useState<"direct_request" | "mirror" | "always" | "disabled">("direct_request");
@@ -172,7 +147,6 @@ export function WhatsAppBotView() {
         setBot(json.session);
         if (!settingsHydrated) {
           setAutoSendQuotes(json.session.auto_send_quotes !== false);
-          setResponseMode(json.session.response_mode === "quote_only" ? "quote_only" : "conversational");
           setAutomationsEnabled(json.session.automations_enabled === true);
           setOwnerPhone(json.session.owner_phone ?? "");
           setNotifyQuote(json.session.notify_on_quote_response !== false);
@@ -181,15 +155,10 @@ export function WhatsAppBotView() {
           setAppointmentRemindersEnabled(json.session.appointment_reminders_enabled === true);
           setAppointmentReminderMinutes(json.session.appointment_reminder_minutes ?? 1440);
           setAppointmentReminderMessage(json.session.appointment_reminder_message || "Olá, {{nome}}! Passando para lembrar do seu horário na {{oficina}} em {{data}} às {{hora}}. Serviço: {{servico}}. Se precisar alterar, fale com a equipe.");
-          setQuoteFollowupsEnabled(json.session.quote_followups_enabled === true);
-          setQuoteFollowupHours(json.session.quote_followup_hours ?? 24);
-          setQuoteFollowupMessage(json.session.quote_followup_message || "Olá, {{nome}}! O orçamento {{servico}} da {{oficina}} ainda está aguardando sua resposta. Você pode consultar os detalhes por aqui: {{link}}");
           setServiceFollowupsEnabled(json.session.service_followups_enabled === true);
           setServiceFollowupDays(json.session.service_followup_days ?? 90);
           setServiceFollowupMessage(json.session.service_followup_message || "Olá, {{nome}}! Já faz um tempo desde o serviço {{servico}} do veículo {{placa}}. Se estiver na hora da próxima revisão, a equipe da {{oficina}} pode ajudar.");
-          setAutoQuoteMessageTemplate(getAutoQuoteTemplate(json.session.auto_quote_message_template));
           setOwnerHumanAlertMessage(json.session.owner_human_alert_message || "🙋 *Atendimento humano solicitado*\nCliente: {{nome}}\nTelefone: {{telefone}}\nMotivo: {{motivo}}");
-          setOwnerQuoteAlertMessage(json.session.owner_quote_alert_message || "🔔 *Resposta de orçamento*\nCliente: {{nome}}\nVeículo: {{placa}}\nServiço: {{servico}}\nValor: {{valor}}\nDecisão: {{decisao}}");
           setOwnerAppointmentAlertMessage(json.session.owner_appointment_alert_message || "📅 *Novo agendamento via WhatsApp*\nCliente: {{nome}} ({{telefone}})\nServiço: {{servico}}\nData: {{data}} às {{hora}}\nPlaca: {{placa}}");
           setAiModel(json.session.ai_model || "qwen3.8-flash");
           setAudioMode(json.session.audio_mode || "direct_request");
@@ -324,7 +293,6 @@ export function WhatsAppBotView() {
     e.preventDefault();
     const saved = await sendAction("update_settings", {
       auto_send_quotes: autoSendQuotes,
-      response_mode: responseMode,
       automations_enabled: automationsEnabled,
       owner_phone: ownerPhone,
       notify_on_quote_response: notifyQuote,
@@ -333,15 +301,10 @@ export function WhatsAppBotView() {
       appointment_reminders_enabled: appointmentRemindersEnabled,
       appointment_reminder_minutes: appointmentReminderMinutes,
       appointment_reminder_message: appointmentReminderMessage,
-      quote_followups_enabled: quoteFollowupsEnabled,
-      quote_followup_hours: quoteFollowupHours,
-      quote_followup_message: quoteFollowupMessage,
       service_followups_enabled: serviceFollowupsEnabled,
       service_followup_days: serviceFollowupDays,
       service_followup_message: serviceFollowupMessage,
-      auto_quote_message_template: autoQuoteMessageTemplate,
       owner_human_alert_message: ownerHumanAlertMessage,
-      owner_quote_alert_message: ownerQuoteAlertMessage,
       owner_appointment_alert_message: ownerAppointmentAlertMessage,
       ai_model: aiModel,
       audio_mode: audioMode,
@@ -740,45 +703,12 @@ export function WhatsAppBotView() {
             </div>
 
             <div className="admin-field wide">
-              <label htmlFor="whatsapp-response-mode">Como o bot deve responder</label>
-              <select
-                className="admin-select"
-                id="whatsapp-response-mode"
-                name="response_mode"
-                value={responseMode}
-                onChange={(event) => setResponseMode(event.target.value as typeof responseMode)}
-              >
-                <option value="conversational">Conversar com o cliente</option>
-                <option value="quote_only">Apenas registrar aprovação ou recusa de orçamento</option>
-              </select>
-              {responseMode === "quote_only" && (
-                <small style={{ color: "var(--admin-muted)" }}>
-                  O bot não conversa nesse modo: apenas registra aprovações ou recusas de orçamentos pendentes.
-                </small>
-              )}
-            </div>
-
-            <h3 className="admin-bot-settings-category">Orçamentos</h3>
-            <div className="admin-field wide">
               <label className="admin-check">
-                <Checkbox
-                  checked={autoSendQuotes}
-                  onCheckedChange={(checked) => setAutoSendQuotes(checked === true)}
-                />
-                <span>
-                  Enviar orçamento pelo WhatsApp ao criar OS ou orçamento
-                </span>
+                <Checkbox checked={autoSendQuotes} onCheckedChange={(checked) => setAutoSendQuotes(checked === true)} />
+                <span>Enviar o orçamento pelo WhatsApp ao salvar</span>
               </label>
-              <small style={{ color: "var(--admin-muted)" }}>O envio é feito sem IA e exige um telefone no cadastro.</small>
+              <small style={{ color: "var(--admin-muted)" }}>O cliente recebe o valor, o status pendente, as opções de resposta e o link curto da ficha.</small>
             </div>
-
-            {autoSendQuotes && (
-              <div className="admin-field wide">
-                <label>Mensagem ao enviar orçamento ou OS</label>
-                <textarea className="admin-textarea" rows={3} maxLength={1500} value={autoQuoteMessageTemplate} onChange={(event) => setAutoQuoteMessageTemplate(event.target.value)} id="admin-views-whatsappbotview-601" />
-                <small style={{ color: "var(--admin-muted)" }}>Variáveis: {"{{nome}}"}, {"{{oficina}}"}, {"{{servico}}"}, {"{{veiculo}}"} e {"{{valor}}"}.</small>
-              </div>
-            )}
 
             <h3 className="admin-bot-settings-category">IA e respostas em áudio</h3>
             <div className="admin-field">
@@ -859,21 +789,10 @@ export function WhatsAppBotView() {
             </div>
             <div className="admin-field">
               <label className="admin-check">
-                <Checkbox
-                  checked={notifyQuote}
-                  onCheckedChange={(checked) => setNotifyQuote(checked === true)}
-                />
-                <span>Avisar responsável quando cliente aprovar/recusar</span>
+                <Checkbox checked={notifyQuote} onCheckedChange={(checked) => setNotifyQuote(checked === true)} />
+                <span>Avisar quando o cliente aprovar ou recusar</span>
               </label>
             </div>
-            {notifyQuote && (
-              <div className="admin-field wide">
-                <label>Modelo do aviso de orçamento</label>
-                <textarea className="admin-textarea" rows={3} maxLength={1500} value={ownerQuoteAlertMessage} onChange={(event) => setOwnerQuoteAlertMessage(event.target.value)} id="admin-views-whatsappbotview-693" />
-                <small style={{ color: "var(--admin-muted)" }}>Variáveis: {"{{nome}}"}, {"{{placa}}"}, {"{{servico}}"}, {"{{valor}}"} e {"{{decisao}}"}.</small>
-              </div>
-            )}
-
             <div className="admin-field">
               <label className="admin-check">
                 <Checkbox
@@ -923,27 +842,6 @@ export function WhatsAppBotView() {
                   <label>Mensagem do lembrete</label>
                   <textarea className="admin-textarea" rows={3} maxLength={1500} value={appointmentReminderMessage} onChange={(event) => setAppointmentReminderMessage(event.target.value)} id="admin-views-whatsappbotview-744" />
                   <small style={{ color: "var(--admin-muted)" }}>Variáveis: {"{{nome}}"}, {"{{oficina}}"}, {"{{data}}"}, {"{{hora}}"}, {"{{servico}}"} e {"{{placa}}"}.</small>
-                </div>
-              </>
-            )}
-
-            <div className="admin-field wide">
-              <label className="admin-check">
-                <Checkbox checked={quoteFollowupsEnabled} onCheckedChange={(checked) => setQuoteFollowupsEnabled(checked === true)} />
-                <span>Lembrar o cliente se o orçamento ficar sem resposta</span>
-              </label>
-            </div>
-            {quoteFollowupsEnabled && (
-              <>
-                <div className="admin-field">
-                  <label>Enviar quantas horas depois?</label>
-                  <input className="admin-input" type="number" min={1} max={720} step={1} required value={quoteFollowupHours} onChange={(event) => setQuoteFollowupHours(Number(event.target.value))} id="admin-views-whatsappbotview-760" />
-                  <small style={{ color: "var(--admin-muted)" }}>De 1 hora a 30 dias.</small>
-                </div>
-                <div className="admin-field wide">
-                  <label>Mensagem de acompanhamento</label>
-                  <textarea className="admin-textarea" rows={3} maxLength={1500} value={quoteFollowupMessage} onChange={(event) => setQuoteFollowupMessage(event.target.value)} id="admin-views-whatsappbotview-765" />
-                  <small style={{ color: "var(--admin-muted)" }}>Variáveis: {"{{nome}}"}, {"{{oficina}}"}, {"{{servico}}"}, {"{{placa}}"}, {"{{valor}}"} e {"{{link}}"}.</small>
                 </div>
               </>
             )}

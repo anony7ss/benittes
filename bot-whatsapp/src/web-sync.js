@@ -185,7 +185,7 @@ export async function getBotSessionRuntimeConfig({ force = false } = {}) {
     try {
       ({ data, error } = await supabase
         .from('whatsapp_bot_session')
-        .select('bot_enabled,qr_requested,phone_connected,profile_name,ai_enabled,ai_paused_phones,response_mode,ai_model,audio_mode,audio_voice,automations_enabled,auto_send_quotes,auto_quote_message_template,appointment_reminders_enabled,quote_followups_enabled,service_followups_enabled,notify_on_human_transfer,notify_on_quote_response,notify_on_appointment,human_reply_pause_minutes,closed_auto_reply_enabled,closed_auto_reply_message')
+        .select('bot_enabled,qr_requested,phone_connected,profile_name,ai_enabled,ai_paused_phones,ai_model,audio_mode,audio_voice,automations_enabled,auto_send_quotes,appointment_reminders_enabled,service_followups_enabled,notify_on_human_transfer,notify_on_quote_response,notify_on_appointment,human_reply_pause_minutes,closed_auto_reply_enabled,closed_auto_reply_message')
         .eq('id', 'default')
         .maybeSingle());
     } finally {

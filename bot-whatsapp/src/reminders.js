@@ -104,54 +104,6 @@ async function processAppointments(settings, now) {
   });
 }
 
-async function processQuoteFollowups(settings, now) {
-  if (!settings.quote_followups_enabled) return;
-  const dueBefore = new Date(now.getTime() - Number(settings.quote_followup_hours || 24) * 3_600_000).toISOString();
-  await forEachPage((from, to) => supabase.from('quotes')
-    .select('id,reference,customer_name,phone,vehicle_plate,total,details,created_at,status')
-    .eq('status', 'aguardando')
-    .not('phone', 'is', null)
-    .lte('created_at', dueBefore)
-    .order('created_at', { ascending: true })
-    .order('id', { ascending: true })
-    .range(from, to), async (data) => {
-    const entries = [];
-    for (const quote of data) {
-    const approval = String(quote.details?.aprovacao || 'pendente').toLowerCase();
-    if (['aprovado', 'recusado', 'cancelado'].includes(approval)) continue;
-    const shortToken = String(quote.details?.public_short_token || '').trim();
-    const token = String(quote.details?.public_token || '').trim();
-    const siteUrl = String(config.publicSiteUrl || 'https://benittesoficina.com.br').replace(/\/$/, '');
-    const link = /^[A-Za-z0-9_-]{10}$/.test(shortToken)
-      ? `${siteUrl}/f/${shortToken}`
-      : /^[A-Za-z0-9_-]{22}$/.test(shortToken)
-        ? `${siteUrl}/f/${shortToken}`
-      : /^[a-f0-9]{64}$/i.test(token)
-        ? `${siteUrl}/orcamento/${encodeURIComponent(token)}`
-        : '';
-    const message = applyTemplate(settings.quote_followup_message, {
-      nome: quote.customer_name || 'cliente',
-      oficina: config.workshopName,
-      servico: quote.reference || 'orçamento',
-      placa: quote.vehicle_plate || '',
-      valor: formatMoney(quote.total),
-      data: formatDate(quote.created_at),
-      link,
-    });
-    entries.push({
-      key: `quote_followup:${quote.id}`,
-      phone: quote.phone,
-      message,
-      kind: 'reminder_quote',
-      relatedId: quote.id,
-      log: [quote.customer_name, 'orçamento pendente', quote.reference, ''],
-    });
-    }
-    const inserted = await enqueueManyOnce(entries);
-    for (const entry of entries) if (inserted.has(entry.key)) logReminder(...entry.log);
-  });
-}
-
 async function processServiceFollowups(settings, now) {
   if (!settings.service_followups_enabled) return;
   const dueBefore = new Date(now.getTime() - Number(settings.service_followup_days || 90) * 86_400_000).toISOString();
@@ -192,7 +144,7 @@ export async function processarLembretes() {
   running = true;
   try {
     const { data: settings, error } = await supabase.from('whatsapp_bot_session')
-      .select('automations_enabled,appointment_reminders_enabled,appointment_reminder_minutes,appointment_reminder_message,quote_followups_enabled,quote_followup_hours,quote_followup_message,service_followups_enabled,service_followup_days,service_followup_message')
+      .select('automations_enabled,appointment_reminders_enabled,appointment_reminder_minutes,appointment_reminder_message,service_followups_enabled,service_followup_days,service_followup_message')
       .eq('id', 'default')
       .maybeSingle();
     if (error) throw error;
@@ -201,14 +153,13 @@ export async function processarLembretes() {
       return;
     }
 
-    const active = settings.appointment_reminders_enabled || settings.quote_followups_enabled || settings.service_followups_enabled;
+    const active = settings.appointment_reminders_enabled || settings.service_followups_enabled;
     updateStatus('reminders', active ? 'Ativo' : 'Pausado');
     if (!active) return;
 
     const now = new Date();
     const results = await Promise.allSettled([
       processAppointments(settings, now),
-      processQuoteFollowups(settings, now),
       processServiceFollowups(settings, now),
     ]);
     const failure = results.find((result) => result.status === 'rejected');

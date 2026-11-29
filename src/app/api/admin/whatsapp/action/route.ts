@@ -41,7 +41,6 @@ export async function GET(request: NextRequest) {
           phone_connected: data.phone_connected,
           profile_name: data.profile_name,
           ai_enabled: data.ai_enabled,
-          response_mode: data.response_mode ?? "conversational",
           auto_send_quotes: data.auto_send_quotes,
           automations_enabled: data.automations_enabled,
           notify_on_human_transfer: data.notify_on_human_transfer,
@@ -50,15 +49,10 @@ export async function GET(request: NextRequest) {
           appointment_reminders_enabled: data.appointment_reminders_enabled,
           appointment_reminder_minutes: data.appointment_reminder_minutes,
           appointment_reminder_message: data.appointment_reminder_message,
-          quote_followups_enabled: data.quote_followups_enabled,
-          quote_followup_hours: data.quote_followup_hours,
-          quote_followup_message: data.quote_followup_message,
           service_followups_enabled: data.service_followups_enabled,
           service_followup_days: data.service_followup_days,
           service_followup_message: data.service_followup_message,
-          auto_quote_message_template: data.auto_quote_message_template,
           owner_human_alert_message: data.owner_human_alert_message,
-          owner_quote_alert_message: data.owner_quote_alert_message,
           owner_appointment_alert_message: data.owner_appointment_alert_message,
           closed_auto_reply_enabled: data.closed_auto_reply_enabled,
           closed_auto_reply_message: data.closed_auto_reply_message,
@@ -212,27 +206,17 @@ export async function POST(request: NextRequest) {
       updated_at: new Date().toISOString(),
     };
     if (typeof body.ai_enabled === "boolean") patch.ai_enabled = body.ai_enabled;
-    if (body.response_mode !== undefined) {
-      if (body.response_mode !== "conversational" && body.response_mode !== "quote_only") {
-        return NextResponse.json({ error: "Modo de resposta inválido." }, { status: 400 });
-      }
-      patch.response_mode = body.response_mode;
-    }
     if (typeof body.auto_send_quotes === "boolean") patch.auto_send_quotes = body.auto_send_quotes;
     if (typeof body.automations_enabled === "boolean") patch.automations_enabled = body.automations_enabled;
     if (typeof body.notify_on_human_transfer === "boolean") {
       patch.notify_on_human_transfer = body.notify_on_human_transfer;
     }
-    if (typeof body.notify_on_quote_response === "boolean") {
-      patch.notify_on_quote_response = body.notify_on_quote_response;
-    }
+    if (typeof body.notify_on_quote_response === "boolean") patch.notify_on_quote_response = body.notify_on_quote_response;
     if (typeof body.notify_on_appointment === "boolean") patch.notify_on_appointment = body.notify_on_appointment;
     if (typeof body.appointment_reminders_enabled === "boolean") patch.appointment_reminders_enabled = body.appointment_reminders_enabled;
-    if (typeof body.quote_followups_enabled === "boolean") patch.quote_followups_enabled = body.quote_followups_enabled;
     if (typeof body.service_followups_enabled === "boolean") patch.service_followups_enabled = body.service_followups_enabled;
     for (const [field, min, max] of [
       ["appointment_reminder_minutes", 15, 10080],
-      ["quote_followup_hours", 1, 720],
       ["service_followup_days", 1, 3650],
     ] as const) {
       if (body[field] === undefined) continue;
@@ -244,11 +228,8 @@ export async function POST(request: NextRequest) {
     }
     for (const field of [
       "appointment_reminder_message",
-      "quote_followup_message",
       "service_followup_message",
-      "auto_quote_message_template",
       "owner_human_alert_message",
-      "owner_quote_alert_message",
       "owner_appointment_alert_message",
     ]) {
       if (body[field] === undefined) continue;

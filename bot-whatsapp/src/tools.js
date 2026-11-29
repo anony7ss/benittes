@@ -1,8 +1,8 @@
-import { randomBytes } from 'node:crypto';
 import { supabase } from './supabase.js';
 import config from './config.js';
 import { obterVariacoesTelefone, normalizarTelefoneBR } from './phone-utils.js';
 import { getBotSessionRuntimeConfig, pausarIaParaContato } from './web-sync.js';
+import { reactToMessage } from './queue.js';
 import { logAction, logInfo, logLatency, logWarn } from './terminal.js';
 
 const STATUS_LABELS = {
@@ -143,64 +143,6 @@ function resolveBotServicePrice(service, rules, vehicle) {
   return { amount: best[0].amount, mode, message: 'Valor confirmado para este orçamento.' };
 }
 
-function hasFinalApprovalPrice(record) {
-  const total = positiveAmount(record?.total);
-  if (!total) return false;
-  const items = Array.isArray(record?.details?.items) ? record.details.items : [];
-  const approved = items.filter((item) => item?.approved !== false);
-  return (items.length === 0 || approved.length > 0)
-    && approved.every((item) => positiveAmount(item?.unit_price) !== null);
-}
-
-function montarDetalhesOSOrcamento(quote, details = quote?.details || {}) {
-  const items = Array.isArray(details.items)
-    ? details.items.slice(0, 200).flatMap((value) => {
-        if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
-        const name = typeof value.name === 'string' ? value.name.trim().slice(0, 180) : '';
-        const qty = Number(value.qty ?? 1);
-        const unitPrice = Number(value.unit_price ?? 0);
-        if (!name || !Number.isInteger(qty) || qty < 1 || qty > 1000 || !Number.isFinite(unitPrice) || unitPrice <= 0 || value.approved === false) return [];
-        return [{
-          ...(typeof value.id === 'string' ? { id: value.id.slice(0, 100) } : {}),
-          name,
-          type: value.type === 'peca' ? 'peca' : 'servico',
-          qty,
-          unit_price: unitPrice,
-          ...(typeof value.service_id === 'string' ? { service_id: value.service_id.slice(0, 100) } : {}),
-        }];
-      })
-    : [];
-  const output = {
-    aprovacao: 'aprovado',
-    aprovado_em: details.aprovado_em || hojeEmSaoPaulo(),
-    orcamento_id: quote.id,
-    origem: 'orcamento_aprovado',
-    price_pending: false,
-    items,
-  };
-  for (const key of ['service_id', 'pricing_mode', 'pricing_rule_id', 'marca', 'modelo', 'ano']) {
-    const value = details[key];
-    if (typeof value === 'string' && value.trim()) output[key] = value.slice(0, 180);
-  }
-  return output;
-}
-
-async function processarRespostaOrcamentoAtomica(quote, decision, responseDetails) {
-  const { data, error } = await supabase.rpc('process_whatsapp_quote_response', {
-    p_quote_id: quote.id,
-    p_decision: decision,
-    p_response_details: responseDetails,
-    p_work_order_details: decision === 'aprovado' ? montarDetalhesOSOrcamento(quote, responseDetails) : {},
-  });
-  if (error) throw error;
-  if (!data?.ok) return data || { ok: false };
-  return {
-    ...data,
-    quote: { ...quote, ...(data.quote || {}) },
-    work_order: data.work_order || null,
-  };
-}
-
 function phoneMatchesVariations(rawPhone, variations) {
   const clean = String(rawPhone || '').replace(/\D/g, '');
   if (!clean) return false;
@@ -214,7 +156,7 @@ function applyMessageTemplate(template, values) {
   }).trim();
 }
 
-async function notifyOwner(type, values, fallback) {
+async function notifyOwner(type, values, fallback, dedupeKey = null) {
   try {
     const { data: botCfg, error: configError } = await supabase
       .from('whatsapp_bot_session')
@@ -231,18 +173,10 @@ async function notifyOwner(type, values, fallback) {
     if (!category || botCfg[category.enabled] === false) return false;
     const ownerPhone = normalizarTelefoneBR(botCfg?.owner_phone || '');
     if (!ownerPhone) return false;
-    // Não duplique no chat do próprio cliente a confirmação que ele acabou de
-    // receber. Isso também evita um segundo envio pelo dispositivo vinculado.
-    const contactPhone = normalizarTelefoneBR(values?.telefone || '');
-    if (type === 'quote' && contactPhone && phoneMatchesVariations(ownerPhone, obterVariacoesTelefone(contactPhone))) {
-      logInfo('Aviso oficina', 'Aviso de orçamento omitido: responsável e cliente são o mesmo número.');
-      return false;
-    }
+    const clientPhone = normalizarTelefoneBR(values?.telefone || '');
+    if (type === 'quote' && clientPhone && phoneMatchesVariations(ownerPhone, obterVariacoesTelefone(clientPhone))) return false;
     const message = applyMessageTemplate(botCfg?.[category.template], { oficina: config.workshopName, ...values }) || fallback;
     if (!message) return false;
-    const dedupeKey = type === 'quote' && values?.orcamento_id
-      ? `quote-response:${String(values.orcamento_id).slice(0, 160)}:${String(values.decisao || '').toLowerCase().slice(0, 20)}`
-      : null;
     const { error } = await supabase.from('whatsapp_outbox').insert({
       phone: ownerPhone,
       message,
@@ -377,370 +311,133 @@ export async function consultarStatusOS({ placa = '' }, context = {}) {
   const phone = String(context.telefone || '').replace(/\D/g, '');
   const variations = phone ? obterVariacoesTelefone(phone) : [];
   const cleanPlaca = String(placa || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!variations.length) return { ok: true, ordens_de_servico: [], orcamentos: [], encontrou: false };
 
-  const [{ data: osRows, error: osError }, { data: quoteRows, error: quoteError }] = await Promise.all([
+  const [ordersResult, quotesResult] = await Promise.all([
     supabase.from('work_orders').select('phone,reference,vehicle_plate,total,status,details').in('phone', variations).order('created_at', { ascending: false }).limit(100),
     supabase.from('quotes').select('phone,reference,vehicle_plate,total,status,details,valid_until').in('phone', variations).order('created_at', { ascending: false }).limit(100),
   ]);
-  if (osError || quoteError) {
-    logWarn('Orçamento', `Falha ao consultar OS/orçamentos: ${osError?.message || quoteError?.message || 'erro desconhecido'}`);
-    return { ok: false, indisponivel: true, encontrou: false, mensagem: 'Não foi possível consultar os orçamentos agora.' };
+  if (ordersResult.error || quotesResult.error) {
+    const error = ordersResult.error || quotesResult.error;
+    logWarn('Status', `Falha ao consultar ordens/orçamentos: ${error.message || 'erro desconhecido'}`);
+    return { ok: false, indisponivel: true, encontrou: false, mensagem: 'Não foi possível consultar o andamento agora.' };
   }
 
   const matchRow = (row) => {
     const rowPlate = String(row.vehicle_plate || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (variations.length === 0 || !phoneMatchesVariations(row.phone, variations)) return false;
-    return !cleanPlaca || rowPlate === cleanPlaca;
+    return phoneMatchesVariations(row.phone, variations) && (!cleanPlaca || rowPlate === cleanPlaca);
   };
-
-  const osList = (osRows || []).filter(matchRow).slice(0, 5).map((r) => ({
-    tipo: 'Ordem de Serviço',
-    servico: r.reference,
-    placa: r.vehicle_plate || 'Não informada',
-    valor: positiveAmount(r.total) ? moneyBR(r.total) : null,
-    valor_definido: positiveAmount(r.total) !== null,
-    status_codigo: r.status,
-    status: STATUS_LABELS[r.status] || r.status,
-    aprovacao: r.details?.aprovacao || 'pendente',
+  const ordens = (ordersResult.data || []).filter(matchRow).slice(0, 5).map((row) => ({
+    tipo: 'Ordem de Serviço', servico: row.reference, placa: row.vehicle_plate || 'Não informada',
+    valor: positiveAmount(row.total) ? moneyBR(row.total) : null,
+    status: STATUS_LABELS[row.status] || row.status,
   }));
-
-  const quotesList = (quoteRows || []).filter(matchRow).slice(0, 5).map((r) => ({
-    tipo: 'Orçamento',
-    servico: r.reference,
-    placa: r.vehicle_plate || 'Não informada',
-    valor: positiveAmount(r.total) ? moneyBR(r.total) : null,
-    valor_definido: positiveAmount(r.total) !== null,
-    status_codigo: r.status,
-    status: STATUS_LABELS[r.status] || r.status,
-    aprovacao: r.details?.aprovacao || (r.status === 'concluido' ? 'aprovado' : r.status === 'cancelado' ? 'recusado' : 'pendente'),
-    validade: r.valid_until || null,
+  const orcamentos = (quotesResult.data || []).filter(matchRow).slice(0, 5).map((row) => ({
+    tipo: 'Orçamento', servico: row.reference, placa: row.vehicle_plate || 'Não informada',
+    valor: positiveAmount(row.total) ? moneyBR(row.total) : null,
+    status: STATUS_LABELS[row.status] || row.status,
+    aprovacao: row.details?.aprovacao || (row.status === 'concluido' ? 'aprovado' : row.status === 'cancelado' ? 'recusado' : 'pendente'),
+    validade: row.valid_until || row.details?.validade || null,
   }));
-
-  return {
-    ok: true,
-    ordens_de_servico: osList,
-    orcamentos: quotesList,
-    encontrou: osList.length > 0 || quotesList.length > 0,
-  };
+  return { ok: true, ordens_de_servico: ordens, orcamentos, encontrou: ordens.length > 0 || orcamentos.length > 0 };
 }
 
-async function respostaOrcamentoJaProcessada(quote, isApproved) {
-  const expectedDecision = isApproved ? 'aprovado' : 'recusado';
-  if (quote?.details?.aprovacao !== expectedDecision) return null;
-  let workOrder = null;
-  let workOrderError = null;
-  if (isApproved) {
-    try {
-      const result = await processarRespostaOrcamentoAtomica(quote, expectedDecision, quote.details);
-      if (!result?.ok) throw new Error('Não foi possível recuperar o vínculo da OS.');
-      workOrder = result.work_order || (result.work_order_disabled ? { disabled: true } : null);
-    } catch (error) {
-      workOrderError = error?.message || String(error);
-      logWarn('Orçamento', `Decisão já registrada; a OS ainda precisa de atenção: ${workOrderError}`);
-    }
-  }
-  const shortToken = String(quote.details?.public_short_token || '');
-  return {
-    ok: true,
-    ja_registrada: true,
-    tipo: 'Orçamento',
-    servico: quote.reference,
-    placa: quote.vehicle_plate,
-    valor: positiveAmount(quote.total) ? moneyBR(quote.total) : null,
-    decisao: expectedDecision,
-    novo_status: STATUS_LABELS[quote.status] || quote.status,
-    os_criada: Boolean(workOrder?.id),
-    os_id: workOrder?.id || null,
-    os_erro: workOrderError,
-    ficha_url: /^[A-Za-z0-9_-]{10}$/.test(shortToken) ? `${config.publicSiteUrl}/f/${shortToken}` : null,
-  };
+function phoneMatchesQuotePhone(rawPhone, phone) {
+  const targetVariants = new Set(obterVariacoesTelefone(phone));
+  return obterVariacoesTelefone(rawPhone).some((variant) => targetVariants.has(variant));
 }
 
-export async function responderOrcamento({ decisao, placa = '', servico = '', motivo = '' }, context = {}) {
-  const approvalStartedAt = performance.now();
+function matchesQuoteDescription(row, service) {
+  const wanted = normalizeCatalogText(service);
+  if (!wanted) return true;
+  const itemNames = Array.isArray(row.details?.items) ? row.details.items.map((item) => item?.name || '') : [];
+  const available = normalizeCatalogText([row.reference || '', ...itemNames].join(' '));
+  return wanted.split(/\s+/).filter(Boolean).every((word) => available.includes(word));
+}
+
+export async function responderOrcamento({ decisao, placa = '', servico = '', motivo = '' } = {}, context = {}) {
+  const startedAt = performance.now();
   const phone = String(context.telefone || '').replace(/\D/g, '');
-  if (!phone) {
-    return { ok: false, erro: 'Não consegui identificar o seu número de WhatsApp.' };
+  if (phone.length < 10) return { ok: false, tipo: 'telefone_invalido' };
+  const decision = String(decisao || '').toLowerCase();
+  if (!['aprovado', 'recusado'].includes(decision)) return { ok: false, tipo: 'decisao_invalida' };
+
+  const { data: rows, error } = await supabase.from('quotes')
+    .select('id,reference,phone,vehicle_plate,total,status,details,valid_until,customer_name,client_id,vehicle_id,created_by,notes')
+    .eq('status', 'aguardando')
+    .order('created_at', { ascending: false })
+    .limit(500);
+  if (error) {
+    logWarn('Orçamento', `Falha ao localizar proposta pendente: ${error.message}`);
+    return { ok: false, tipo: 'indisponivel' };
   }
 
-  const normDecision = String(decisao || '').toLowerCase();
-  const isApproved = normDecision === 'aprovado' || normDecision === 'aceitar' || normDecision === 'sim';
-  const isRejected = normDecision === 'recusado' || normDecision === 'recusar' || normDecision === 'nao';
-  if (!isApproved && !isRejected) {
-    return { ok: false, erro: 'Decisão inválida. Informe aprovado ou recusado.' };
-  }
-
-  const variations = obterVariacoesTelefone(phone);
-  const cleanPlaca = String(placa || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-  const serviceStopWords = new Set([
-    'eu', 'o', 'a', 'os', 'as', 'um', 'uma', 'do', 'da', 'dos', 'das', 'de', 'para', 'por', 'esse', 'essa', 'isso', 'porque',
-    'orcamento', 'servico', 'servicos', 'ordem', 'ordens', 'os', 'de', 'preco', 'valor', 'ficou', 'caro', 'muito', 'aprovo', 'aprovar', 'aprovado',
-    'aprovada', 'aceito', 'aceita', 'aceitar', 'autorizo', 'autorizei', 'confirmo', 'confirmar', 'sim', 'ok',
-    'pode', 'fazer', 'executar', 'seguir', 'prosseguir', 'iniciar', 'comecar', 'tocar', 'manda', 'ver',
-    'recuso', 'recusado', 'recusar', 'cancelo', 'cancelar', 'desisto', 'nao', 'quero', 'porfavor',
-  ]);
-  const cleanService = normalizeCatalogText(servico)
-    .split(/\s+/)
-    .filter((word) => word && !serviceStopWords.has(word))
-    .join(' ');
-  const matchesService = (row) => {
-    if (!cleanService) return true;
-    const itemNames = Array.isArray(row.details?.items) ? row.details.items.map((item) => item?.name || '') : [];
-    const targetWords = new Set(normalizeCatalogText([row.reference || '', ...itemNames].join(' ')).split(/\s+/));
-    return cleanService.split(/\s+/).every((word) => targetWords.has(word));
-  };
-  const today = hojeEmSaoPaulo();
-
-  // 1. Procura OS pendente de aprovação primeiro
-  const lookupStartedAt = performance.now();
-  const [{ data: osRows, error: osError }, { data: quoteRows, error: quoteError }] = await Promise.all([
-    supabase.from('work_orders')
-      .select('id,phone,reference,vehicle_plate,total,status,details,customer_name,client_id,vehicle_id,created_by,notes')
-      .in('phone', variations).order('created_at', { ascending: false }).limit(100),
-    supabase.from('quotes')
-      .select('id,phone,reference,vehicle_plate,total,status,details,customer_name,valid_until,client_id,vehicle_id,created_by,notes')
-      .in('phone', variations).order('created_at', { ascending: false }).limit(100),
-  ]);
-  logLatency('Orçamento / localizar pendências', performance.now() - lookupStartedAt);
-  if (osError) {
-    logWarn('Orçamento', `Falha ao consultar aprovações de OS: ${osError.message}`);
-    return { ok: false, indisponivel: true, mensagem: 'Não foi possível consultar as aprovações agora.' };
-  }
-
-  const pendingOsByPhone = (osRows || []).filter((r) => {
-    if (r.status === 'cancelado' || r.status === 'concluido') return false;
-    const apr = String(r.details?.aprovacao || 'pendente');
-    if (apr !== 'pendente') return false;
-    return phoneMatchesVariations(r.phone, variations);
+  const cleanPlate = String(placa || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const cleanService = String(servico || '').trim();
+  const pending = (rows || []).filter((row) => {
+    const approval = String(row.details?.aprovacao || 'pendente').toLowerCase();
+    if (['aprovado', 'recusado'].includes(approval) || !phoneMatchesQuotePhone(row.phone, phone)) return false;
+    if (cleanPlate && String(row.vehicle_plate || '').toUpperCase().replace(/[^A-Z0-9]/g, '') !== cleanPlate) return false;
+    return matchesQuoteDescription(row, cleanService);
   });
-  const pendingOsRows = pendingOsByPhone.filter((r) =>
-    (!cleanPlaca || String(r.vehicle_plate || '').toUpperCase().replace(/[^A-Z0-9]/g, '') === cleanPlaca)
-      && matchesService(r),
-  );
 
-  if (quoteError) {
-    logWarn('Orçamento', `Falha ao consultar aprovações de orçamento: ${quoteError.message}`);
-    return { ok: false, indisponivel: true, mensagem: 'Não foi possível consultar as aprovações agora.' };
-  }
-  const pendingQuotesByPhone = (quoteRows || []).filter((r) => {
-    if (r.status === 'cancelado' || r.status === 'concluido') return false;
-    if (String(r.details?.aprovacao || 'pendente') !== 'pendente') return false;
-    return phoneMatchesVariations(r.phone, variations);
+  if (pending.length === 0) return { ok: false, tipo: 'nao_encontrado' };
+  if (pending.length > 1) return { ok: false, tipo: 'ambiguo' };
+  const quote = pending[0];
+  const token = String(quote.details?.public_short_token || '');
+  const fichaUrl = /^[A-Za-z0-9_-]{10}$/.test(token)
+    ? `${String(config.publicSiteUrl || 'https://benittesoficina.com.br').replace(/\/$/, '')}/f/${token}`
+    : null;
+
+  const { data, error: responseError } = await supabase.rpc('respond_to_whatsapp_quote', {
+    p_quote_id: quote.id,
+    p_phone: phone,
+    p_decision: decision,
+    p_reason: String(motivo || '').trim().slice(0, 500) || null,
   });
-  const pendingQuoteRows = pendingQuotesByPhone.filter((r) =>
-    (!cleanPlaca || String(r.vehicle_plate || '').toUpperCase().replace(/[^A-Z0-9]/g, '') === cleanPlaca)
-      && matchesService(r),
-  );
-  const matchedPendingCount = pendingOsRows.length + pendingQuoteRows.length;
-  const pendingByPhoneCount = pendingOsByPhone.length + pendingQuotesByPhone.length;
-  if (matchedPendingCount === 0 && pendingByPhoneCount === 0) {
-    const expectedDecision = isApproved ? 'aprovado' : 'recusado';
-    const previouslyHandledQuotes = (quoteRows || []).filter((r) =>
-      r.details?.aprovacao === expectedDecision
-      && phoneMatchesVariations(r.phone, variations)
-      && (!cleanPlaca || String(r.vehicle_plate || '').toUpperCase().replace(/[^A-Z0-9]/g, '') === cleanPlaca)
-      && matchesService(r),
-    );
-    if (previouslyHandledQuotes.length === 1) {
-      const alreadyHandled = await respostaOrcamentoJaProcessada(previouslyHandledQuotes[0], isApproved);
-      if (alreadyHandled) return alreadyHandled;
-    }
-    if (previouslyHandledQuotes.length > 1) {
-      return {
-        ok: false,
-        encontrou: true,
-        ambiguo: true,
-        mensagem: 'Encontrei mais de um orçamento com essa resposta. Informe a placa ou o serviço para localizar o certo.',
-      };
-    }
+  logLatency('Orçamento / registrar resposta', performance.now() - startedAt);
+  if (responseError) {
+    logWarn('Orçamento', `Falha ao registrar decisão: ${responseError.message}`);
+    return { ok: false, tipo: 'indisponivel' };
   }
-  if (matchedPendingCount === 0 && pendingByPhoneCount > 0) {
-    return {
-      ok: false,
-      encontrou: true,
-      ambiguo: true,
-      mensagem: 'Encontrei respostas pendentes, mas não consegui confirmar qual delas você quis dizer. Informe a placa ou o nome do serviço; ainda não registrei sua decisão.',
-    };
-  }
-  if (matchedPendingCount > 1) {
-    return {
-      ok: false,
-      encontrou: true,
-      ambiguo: true,
-      mensagem: 'Há mais de um orçamento ou serviço aguardando resposta para este número. Informe a placa ou o nome do serviço para eu identificar o correto; ainda não registrei sua decisão.',
-    };
-  }
-  const pendingOs = pendingOsRows[0] || null;
-  if (pendingOs) {
-    if (isApproved && !hasFinalApprovalPrice(pendingOs)) {
-      return { ok: false, erro: 'Este orçamento ainda não tem todos os preços definidos. A oficina precisa atualizar o valor antes da aprovação.' };
-    }
-    const nextDetails = {
-      ...(pendingOs.details || {}),
-      aprovacao: isApproved ? 'aprovado' : 'recusado',
-      ...(isApproved ? { aprovado_em: today } : { recusado_em: today, motivo_recusa: motivo || null }),
-      respondido_via: 'whatsapp',
-    };
-    const nextStatus = isApproved
-      ? (pendingOs.status === 'novo' ? 'em_andamento' : pendingOs.status)
-      : 'cancelado';
-
-    const decisionWriteStartedAt = performance.now();
-    const { data, error } = await supabase
-      .from('work_orders')
-      .update({ status: nextStatus, details: nextDetails })
-      .eq('id', pendingOs.id)
-      .eq('status', pendingOs.status)
-      .select('id')
-      .maybeSingle();
-    logLatency('Orçamento / salvar decisão da OS', performance.now() - decisionWriteStartedAt);
-
-    if (error) {
-      logWarn('Orçamento OS', `Falha ao gravar aprovação: ${error.message}`);
-      return { ok: false, indisponivel: true, erro: 'Não foi possível salvar a resposta agora.' };
-    }
-    if (!data) {
-      const { data: latestOrder, error: latestOrderError } = await supabase
-        .from('work_orders')
-        .select('id,reference,vehicle_plate,total,status,details')
-        .eq('id', pendingOs.id)
-        .maybeSingle();
-      if (latestOrderError) {
-        logWarn('Orçamento OS', `Não foi possível confirmar uma resposta concorrente: ${latestOrderError.message}`);
-        return { ok: false, indisponivel: true, erro: 'Não foi possível confirmar a resposta agora.' };
-      }
-      if (latestOrder?.details?.aprovacao === (isApproved ? 'aprovado' : 'recusado')) {
-        return {
-          ok: true,
-          ja_registrada: true,
-          tipo: 'Ordem de Serviço',
-          servico: latestOrder.reference,
-          placa: latestOrder.vehicle_plate,
-          valor: positiveAmount(latestOrder.total) ? moneyBR(latestOrder.total) : null,
-          decisao: isApproved ? 'aprovado' : 'recusado',
-          novo_status: STATUS_LABELS[latestOrder.status] || latestOrder.status,
-        };
-      }
-      return { ok: false, erro: 'Este serviço já recebeu uma resposta diferente.' };
-    }
-
-    logAction('Orçamento OS', `${pendingOs.reference} (${pendingOs.vehicle_plate || phone}) -> ${isApproved ? 'APROVADO' : 'RECUSADO'}`);
-    const ownerAlertStartedAt = performance.now();
-    const ownerAlerted = await notifyOwner('quote', {
-      orcamento_id: pendingOs.id,
-      nome: pendingOs.customer_name || phone,
-      telefone: phone,
-      placa: pendingOs.vehicle_plate || '—',
-      servico: pendingOs.reference,
-      valor: positiveAmount(pendingOs.total) ? moneyBR(pendingOs.total) : 'A definir',
-      decisao: isApproved ? 'APROVADO ✅' : 'RECUSADO ❌',
-      motivo: motivo || '',
-    }, `🔔 *Resposta de Orçamento (OS)*\n` +
-      `Cliente: ${pendingOs.customer_name || phone}\n` +
-      `Veículo: ${pendingOs.vehicle_plate || '—'}\n` +
-      `Serviço: ${pendingOs.reference}\n` +
-      `Valor: ${positiveAmount(pendingOs.total) ? moneyBR(pendingOs.total) : 'A definir'}\n` +
-      `Decisão: *${isApproved ? 'APROVADO ✅' : 'RECUSADO ❌'}*` +
-      (motivo ? `\nMotivo: ${motivo}` : ''));
-    logLatency('Orçamento / enfileirar aviso', performance.now() - ownerAlertStartedAt, `ativo ${ownerAlerted ? 'sim' : 'não'}`);
-    logLatency('Orçamento / aprovação concluída', performance.now() - approvalStartedAt);
-
-    return {
-      ok: true,
-      tipo: 'Ordem de Serviço',
-      servico: pendingOs.reference,
-      placa: pendingOs.vehicle_plate,
-      valor: positiveAmount(pendingOs.total) ? moneyBR(pendingOs.total) : null,
-      valor_definido: positiveAmount(pendingOs.total) !== null,
-      decisao: isApproved ? 'aprovado' : 'recusado',
-      novo_status: STATUS_LABELS[nextStatus] || nextStatus,
-      aviso_oficina: ownerAlerted,
-    };
+  if (!data?.ok) {
+    if (data?.conflict) return { ok: false, tipo: 'ja_respondido', decisao_registrada: data.decision };
+    if (data?.expired) return { ok: false, tipo: 'expirado' };
+    if (data?.invalid_price) return { ok: false, tipo: 'valor_pendente' };
+    if (data?.not_pending || data?.not_found) return { ok: false, tipo: 'nao_encontrado' };
+    return { ok: false, tipo: 'indisponivel' };
   }
 
-  // 2. Se não houver OS pendente, usa o orçamento pendente já identificado.
-  const pendingQuote = pendingQuoteRows[0] || null;
-
-  if (pendingQuote) {
-    if (isApproved && !hasFinalApprovalPrice(pendingQuote)) {
-      return { ok: false, erro: 'Este orçamento ainda não tem todos os preços definidos. A oficina precisa atualizar o valor antes da aprovação.' };
-    }
-    const existingShortToken = String(pendingQuote.details?.public_short_token || '');
-    const publicShortToken = /^[A-Za-z0-9_-]{10}$/.test(existingShortToken)
-      ? String(pendingQuote.details.public_short_token)
-      : randomBytes(7).toString('base64url');
-    const nextDetails = {
-      ...(pendingQuote.details || {}),
-      ...(/^[A-Za-z0-9_-]{10,22}$/.test(existingShortToken) && existingShortToken !== publicShortToken
-        ? { public_short_tokens: [...new Set([...(Array.isArray(pendingQuote.details?.public_short_tokens) ? pendingQuote.details.public_short_tokens.filter((token) => /^[A-Za-z0-9_-]{10,22}$/.test(String(token))) : []), existingShortToken])].slice(-8) }
-        : {}),
-      public_short_token: publicShortToken,
-      aprovacao: isApproved ? 'aprovado' : 'recusado',
-      ...(isApproved ? { aprovado_em: today } : { recusado_em: today, motivo_recusa: motivo || null }),
-      respondido_via: 'whatsapp',
-    };
-    const decisionWriteStartedAt = performance.now();
-    let transaction;
-    try {
-      transaction = await processarRespostaOrcamentoAtomica(pendingQuote, isApproved ? 'aprovado' : 'recusado', nextDetails);
-    } catch (error) {
-      logWarn('Orçamento', `Falha ao registrar decisão e criar OS na mesma transação: ${error?.message || error}`);
-      logLatency('Orçamento / transação falhou', performance.now() - decisionWriteStartedAt);
-      return { ok: false, indisponivel: true, erro: 'Não consegui confirmar agora. Tente novamente em instantes.' };
-    }
-    logLatency('Orçamento / decisão e OS na transação', performance.now() - decisionWriteStartedAt);
-    if (!transaction?.ok) {
-      if (transaction?.conflict) return { ok: false, erro: 'Este orçamento já recebeu uma resposta diferente.' };
-      return { ok: false, encontrou: false, erro: 'Não encontrei o orçamento pendente para registrar a resposta.' };
-    }
-
-    const finalQuote = transaction.quote || pendingQuote;
-    const workOrder = transaction.work_order;
-    const ownerAlertStartedAt = performance.now();
-    void notifyOwner('quote', {
-      orcamento_id: pendingQuote.id,
-      telefone: phone,
-      nome: pendingQuote.customer_name || phone,
-      placa: pendingQuote.vehicle_plate || '—',
-      servico: pendingQuote.reference,
-      valor: positiveAmount(pendingQuote.total) ? moneyBR(pendingQuote.total) : 'A definir',
-      decisao: isApproved ? 'APROVADO ✅' : 'RECUSADO ❌',
-    }, `Resposta de orçamento: ${isApproved ? 'aprovado' : 'recusado'}\n` +
-      `Cliente: ${pendingQuote.customer_name || phone}\n` +
-      `Veículo: ${pendingQuote.vehicle_plate || '—'}\n` +
-      `Serviço: ${pendingQuote.reference}\n` +
-      `Valor: ${positiveAmount(pendingQuote.total) ? moneyBR(pendingQuote.total) : 'A definir'}`).then((ownerAlerted) => {
-        logLatency('Orçamento / aviso em segundo plano', performance.now() - ownerAlertStartedAt, `ativo ${ownerAlerted ? 'sim' : 'não'}`);
-      }).catch((error) => logWarn('Orçamento', `Aviso à oficina falhou sem alterar a decisão: ${error?.message || error}`));
-
-    logAction('Orçamento', `${pendingQuote.reference} (${pendingQuote.vehicle_plate || phone}) -> ${isApproved ? 'APROVADO' : 'RECUSADO'}${workOrder?.id ? `; OS ${workOrder.reference || workOrder.id} criada` : ''}`);
-    logLatency('Orçamento / aprovação concluída', performance.now() - approvalStartedAt);
-
-    return {
-      ok: true,
-      ja_registrada: transaction.already_processed === true,
-      tipo: 'Orçamento',
-      servico: pendingQuote.reference,
-      placa: pendingQuote.vehicle_plate,
-      valor: positiveAmount(pendingQuote.total) ? moneyBR(pendingQuote.total) : null,
-      valor_definido: positiveAmount(pendingQuote.total) !== null,
-      decisao: isApproved ? 'aprovado' : 'recusado',
-      novo_status: STATUS_LABELS[finalQuote.status] || finalQuote.status,
-      os_criada: Boolean(workOrder?.id),
-      os_id: workOrder?.id || null,
-      os_reference: workOrder?.reference || null,
-      os_automatica_desativada: transaction.work_order_disabled === true,
-      os_erro: null,
-      aviso_oficina: null,
-      ficha_url: `${String(config.publicSiteUrl || 'https://benittesoficina.com.br').replace(/\/$/, '')}/f/${publicShortToken}`,
-    };
-  }
-
-  return {
-    ok: false,
-    encontrou: false,
-    mensagem: 'Não encontrei nenhum orçamento ou OS pendente de aprovação para o seu número.',
+  const finalQuote = data.quote || quote;
+  const result = {
+    ok: true,
+    ja_registrada: data.already_processed === true,
+    decisao: decision,
+    servico: finalQuote.reference || quote.reference,
+    placa: finalQuote.vehicle_plate || quote.vehicle_plate,
+    valor: positiveAmount(finalQuote.total ?? quote.total) ? moneyBR(finalQuote.total ?? quote.total) : null,
+    os_criada: Boolean(data.work_order?.id),
+    os_reference: data.work_order?.reference || null,
+    os_automatica_desativada: data.work_order_disabled === true,
+    ficha_url: fichaUrl,
   };
+
+  if (!result.ja_registrada) {
+    const valueData = {
+      orcamento_id: quote.id,
+      nome: quote.customer_name || phone,
+      telefone: phone,
+      placa: quote.vehicle_plate || '—',
+      servico: quote.reference,
+      valor: result.valor || 'A definir',
+      decisao: decision === 'aprovado' ? 'APROVADO ✅' : 'RECUSADO ❌',
+    };
+    await notifyOwner('quote', valueData,
+      `Resposta ao orçamento\nCliente: ${valueData.nome}\nServiço: ${valueData.servico}\nDecisão: ${valueData.decisao}`,
+      `quote-response:${quote.id}:${decision}`);
+    logAction('Orçamento', `${quote.reference} (${quote.vehicle_plate || phone}) -> ${decision.toUpperCase()}${result.os_criada ? `; OS ${result.os_reference || ''} criada` : ''}`);
+  }
+  return result;
 }
 
 function dataISOValida(value) {
@@ -1077,7 +774,7 @@ export const ferramentasSchema = [
     type: 'function',
     function: {
       name: 'consultarStatusOS',
-      description: 'Consulta o status de Ordens de Serviço e Orçamentos do cliente pelo número ou placa.',
+      description: 'Consulta o status de Ordens de Serviço do cliente pelo número ou placa.',
       parameters: {
         type: 'object',
         properties: {
@@ -1090,14 +787,14 @@ export const ferramentasSchema = [
     type: 'function',
     function: {
       name: 'responderOrcamento',
-      description: 'Registra a aprovação ou recusa do cliente para uma Ordem de Serviço ou Orçamento pendente.',
+      description: 'Registra a aprovação ou recusa de um orçamento que está aguardando resposta do mesmo número de WhatsApp. Use somente após uma decisão explícita do cliente.',
       parameters: {
         type: 'object',
         properties: {
-          decisao: { type: 'string', enum: ['aprovado', 'recusado'], description: 'aprovado se o cliente aceitou, recusado se recusou.' },
-          placa: { type: 'string', description: 'Placa opcional se mencionada.' },
-          servico: { type: 'string', description: 'Nome/título da OS ou serviço específico que a pessoa identificou, se informado.' },
-          motivo: { type: 'string', description: 'Motivo opcional em caso de recusa.' },
+          decisao: { type: 'string', enum: ['aprovado', 'recusado'] },
+          placa: { type: 'string', description: 'Placa, se o cliente identificou um orçamento específico.' },
+          servico: { type: 'string', description: 'Serviço ou título, se o cliente identificou um orçamento específico.' },
+          motivo: { type: 'string', description: 'Motivo da recusa, se o cliente informou.' },
         },
         required: ['decisao'],
       },
@@ -1161,8 +858,13 @@ export async function executarFerramenta(nome, args = {}, context = {}) {
         return await consultarEstabelecimento();
       case 'consultarStatusOS':
         return await consultarStatusOS(args, context);
-      case 'responderOrcamento':
-        return await responderOrcamento(args, context);
+      case 'responderOrcamento': {
+        const result = await responderOrcamento(args, context);
+        if (result.ok && !result.ja_registrada && context.socket && context.messageKey) {
+          void reactToMessage(context.socket, context.messageKey, result.decisao === 'aprovado' ? '✅' : '❌');
+        }
+        return result;
+      }
       case 'consultarHorarios':
         return await consultarHorarios(args);
       case 'agendarVisita':

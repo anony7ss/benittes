@@ -50,7 +50,8 @@ console.error = function (...args) {
 import { assertRuntimeConfig } from './src/config.js';
 import { iniciarProcessadorOutbox } from './src/outbox.js';
 import { iniciarProcessadorLembretes } from './src/reminders.js';
-import { testarConexaoIA, processarMensagemComIA } from './src/ai.js';
+import { testarConexaoIA, processarMensagemComIA, detectarDecisaoExplicitaDeOrcamento } from './src/ai.js';
+import { normalizeMessageContent } from '@whiskeysockets/baileys';
 import { verificarOficinaFechadaAgora } from './src/tools.js';
 import { sendHumanizedMessage } from './src/queue.js';
 import {
@@ -210,6 +211,20 @@ async function startBot() {
         }
 
         const inboundStartedAt = performance.now();
+        const normalizedMessage = normalizeMessageContent(message?.message) || message?.message || {};
+        const approvalText = normalizedMessage.conversation || normalizedMessage.extendedTextMessage?.text || '';
+        if (detectarDecisaoExplicitaDeOrcamento(approvalText)) {
+          await processarMensagemComIA({
+            socket,
+            message,
+            jid,
+            telefone,
+            nomeCliente: message.pushName || '',
+            messageLoggedBeforeAi: true,
+          });
+          return;
+        }
+
         const closedState = await verificarOficinaFechadaAgora();
         if (closedState.indisponivel) {
           logWarn('Horário', 'Não foi possível confirmar o horário; resposta da IA bloqueada por segurança nesta mensagem.');

@@ -119,29 +119,6 @@ function normalizeMessage(value: Record<string, unknown>): ChatMessage | null {
   };
 }
 
-function collapseDuplicateAutomationMessages(messages: ChatMessage[]) {
-  const visible: ChatMessage[] = [];
-  const recentByFingerprint = new Map<string, number>();
-  for (const message of messages) {
-    const isQuoteAutomation = message.direction === "outgoing"
-      && message.status !== "failed"
-      && (message.kind === "quote" || message.kind === "os_quote");
-    if (!isQuoteAutomation || !message.body.trim()) {
-      visible.push(message);
-      continue;
-    }
-    const fingerprint = `${message.phone}|${message.kind}|${message.body.trim().replace(/\s+/g, " ")}`;
-    const timestamp = new Date(message.createdAt).getTime();
-    const previous = recentByFingerprint.get(fingerprint);
-    if (previous !== undefined && timestamp >= previous && timestamp - previous <= 120_000) {
-      recentByFingerprint.set(fingerprint, timestamp);
-      continue;
-    }
-    recentByFingerprint.set(fingerprint, timestamp);
-    visible.push(message);
-  }
-  return visible;
-}
 
 function formatPhone(phone: string) {
   const digits = phone.replace(/\D/g, "");
@@ -729,7 +706,7 @@ export function WhatsAppChatView({ member }: { member: PanelMember }) {
 
   const botConnected = bot?.status === "connected";
   const connectionLabel = botConnected ? "WhatsApp conectado" : bot?.status === "connecting" || bot?.status === "qr_ready" ? "WhatsApp conectando" : "WhatsApp desconectado";
-  const visibleMessages = useMemo(() => collapseDuplicateAutomationMessages(messages), [messages]);
+  const visibleMessages = useMemo(() => messages), [messages]);
 
   return (
     <div className={`whatsapp-chat${selected ? " has-selection" : ""}${detailsOpen ? " details-open" : ""}`}>

@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { DOMAIN_TABLE_BY_MODULE, fromDomainRow, toDomainPayload } from "../../../../lib/domainTables";
@@ -24,21 +23,6 @@ const TABLE_ALIASES: Record<string, string> = {
 
 const READ_ONLY_RESOURCES = new Set(["inventory-movements", "work-order-events"]);
 const PAGE_SIZE = 500;
-
-function publicSiteBaseUrl(requestOrigin: string) {
-  const configured = process.env.PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_SITE_URL || requestOrigin;
-  try {
-    const url = new URL(configured);
-    const host = url.hostname.toLowerCase();
-    if (["localhost", "127.0.0.1", "0.0.0.0", "::1"].includes(host) || host.endsWith(".localhost")) {
-      return "https://benittesoficina.com.br";
-    }
-    if (url.protocol !== "https:") return "https://benittesoficina.com.br";
-    return url.origin;
-  } catch {
-    return "https://benittesoficina.com.br";
-  }
-}
 
 type PageResponse<T> = {
   data: T[] | null;
@@ -108,10 +92,6 @@ function returningColumnsForTable(table: string): string {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
-}
-
-function applyMessageTemplate(template: unknown, values: Record<string, string>): string {
-  return String(template || "").replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key: string) => values[key] ?? "").trim();
 }
 
 async function normalizeQuotePayload(
@@ -814,8 +794,8 @@ export async function POST(
       mapped = [fromDomainRow("work-orders", finalized)];
     }
 
-    const isApprovedQuoteWorkOrder = resource === "work-orders" && Boolean(quoteId);
-    if ((resource === "quotes" || (resource === "work-orders" && !isApprovedQuoteWorkOrder)) && mapped[0]) {
+
+    if (resource === "quotes" && mapped[0]) {
       const created = mapped[0] as {
         id: string;
         title: string;
@@ -823,109 +803,83 @@ export async function POST(
         customer_name: string | null;
         phone: string | null;
         vehicle: string | null;
+        status: string;
         details?: Record<string, unknown>;
       };
-      const digits = String(created.phone || "").replace(/\D/g, "");
-      const quoteItems = Array.isArray(created.details?.items) ? created.details.items as Array<Record<string, unknown>> : [];
-      const hasUnpricedItem = quoteItems.some((item) => item.approved !== false && !(Number(item.unit_price) > 0));
-      const hasFinalPrice = Number(created.amount) > 0 && !hasUnpricedItem;
-      if (digits.length >= 10 && hasFinalPrice) {
+      const phoneDigits = String(created.phone || "").replace(/\D/g, "");
+      const items = Array.isArray(created.details?.items) ? created.details.items as Array<Record<string, unknown>> : [];
+      const hasUnpricedItem = items.some((item) => item.approved !== false && !(Number(item.unit_price) > 0));
+      if (phoneDigits.length >= 10 && Number(created.amount) > 0 && !hasUnpricedItem) {
         try {
           const maySend = await consumeRateLimit("quote-message-user", staff.user.id, 40, 86400).catch(() => false)
             && await consumeRateLimit("quote-message-record", created.id, 1, 86400).catch(() => false);
           const service = getServiceSupabase();
           const { data: botCfg } = await service
             .from("whatsapp_bot_session")
-            .select("automations_enabled,auto_send_quotes,auto_quote_message_template")
+            .select("automations_enabled,auto_send_quotes")
             .eq("id", "default")
             .maybeSingle();
 
           if (maySend && botCfg?.automations_enabled !== false && botCfg?.auto_send_quotes !== false) {
-            const approvalMode = created.details?.modo_envio_aprovacao === "link" ? "link" : "confirm";
-            const normalized =
-              digits.length <= 11 && !digits.startsWith("55") ? `55${digits}` : digits;
-            const moneyText = Number(created.amount ?? 0).toLocaleString("pt-BR", {
-              style: "currency",
-              currency: "BRL",
-            });
-            const tipoLabel = resource === "work-orders" ? "Ordem de Serviço" : "Orçamento";
-            const configuredTemplate = String(botCfg?.auto_quote_message_template || "").trim();
-            const legacyTemplates = [
-              "Olá, {{nome}}! Aqui é da {{oficina}}. Preparamos o {{servico}} para {{veiculo}} no valor de {{valor}}. Status: *PENDENTE DE APROVAÇÃO*. Para aprovar, responda *APROVAR*. Para recusar, responda *RECUSAR*.",
-              "Olá {{nome}}! Aqui é da {{oficina}}. Preparamos o {{servico}} para {{veiculo}} no valor de {{valor}}. Status: *PENDENTE DE APROVAÇÃO*. Para aprovar, responda *APROVAR*. Para recusar, responda *RECUSAR*. {{link}}",
-            ];
-            const template = !configuredTemplate || legacyTemplates.includes(configuredTemplate)
-              ? "Olá, {{nome}}! Tudo bem?\n\nA equipe da {{oficina}} preparou esta proposta de serviço:\n\n🔧 Serviço: {{servico}}\n🚗 Veículo: {{veiculo}}\n💰 Valor: {{valor}}\n\nStatus: *Pendente de aprovação*\n\n✅ Para aprovar, responda *APROVAR*.\n❌ Para recusar, responda *RECUSAR*.\n\n{{link}}"
-              : configuredTemplate;
-            const publicBaseUrl = publicSiteBaseUrl(request.nextUrl.origin);
-            let publicShortToken = String(created.details?.public_short_token || "");
-            if (approvalMode === "link" && resource === "quotes" && !/^[A-Za-z0-9_-]{10}$/.test(publicShortToken)) {
-              const previousTokens = Array.isArray(created.details?.public_short_tokens)
-                ? created.details.public_short_tokens.filter((token: unknown) => typeof token === "string" && /^[A-Za-z0-9_-]{10,22}$/.test(token))
-                : [];
-              if (/^[A-Za-z0-9_-]{10,22}$/.test(publicShortToken)) previousTokens.push(publicShortToken);
-              publicShortToken = randomBytes(7).toString("base64url");
-              const details = {
-                ...(created.details || {}),
-                public_short_token: publicShortToken,
-                ...(previousTokens.length ? { public_short_tokens: [...new Set(previousTokens)].slice(-8) } : {}),
-              };
-              const { error: shortTokenError } = await service
-                .from("quotes")
-                .update({ details })
-                .eq("id", created.id);
-              if (shortTokenError) throw shortTokenError;
+            const currentDetails = created.details && typeof created.details === "object" ? created.details : {};
+            const shortToken = String(currentDetails.public_short_token || "");
+            let fichaUrl = "";
+            if (/^[A-Za-z0-9_-]{10}$/.test(shortToken)) {
+              const configuredUrl = process.env.PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_SITE_URL || request.nextUrl.origin;
+              try {
+                const url = new URL(configuredUrl);
+                const localHost = ["localhost", "127.0.0.1", "0.0.0.0", "::1"].includes(url.hostname.toLowerCase()) || url.hostname.toLowerCase().endsWith(".localhost");
+                const origin = url.protocol === "https:" && !localHost ? url.origin : "https://benittesoficina.com.br";
+                fichaUrl = `${origin}/f/${shortToken}`;
+              } catch {
+                fichaUrl = `https://benittesoficina.com.br/f/${shortToken}`;
+              }
             }
-            const quoteLink = approvalMode === "link" && resource === "quotes" && /^[A-Za-z0-9_-]{10}$/.test(publicShortToken)
-              ? `${publicBaseUrl}/f/${publicShortToken}`
-              : "";
-            let msg = applyMessageTemplate(template, {
-              nome: created.customer_name || "cliente",
-              oficina: "Benittes Oficina Mecânica",
-              servico: `${tipoLabel} · ${created.title}`,
-              veiculo: created.vehicle || "veículo",
-              placa: created.vehicle || "",
-              valor: moneyText,
-              link: quoteLink,
-            });
-            if (approvalMode === "link" && quoteLink && !/\{\{\s*link\s*\}\}/i.test(template)) {
-              msg = `${msg}\n\nAcesse sua ficha online para aprovar ou acompanhar o serviço: ${quoteLink}`.trim();
-            }
-            if (!/pendente.{0,30}aprov/i.test(msg.normalize("NFD").replace(/[\u0300-\u036f]/g, ""))) {
-              msg = `${msg}\n\nStatus: *PENDENTE DE APROVAÇÃO*.`.trim();
-            }
-            if (approvalMode === "confirm" && !/\b(aprov|autoriza)/i.test(msg)) {
-              msg = `${msg}\n\nPara aprovar, responda *APROVAR*.`.trim();
-            }
-            if (approvalMode === "confirm" && !/\b(recus|cancel)/i.test(msg)) {
-              msg = `${msg}\nPara recusar, responda *RECUSAR*.`.trim();
-            }
-            if (!msg) throw new Error("A mensagem de confirmação ficou vazia.");
 
+            const pendingDetails = { ...currentDetails, aprovacao: "pendente" };
+            const { data: pendingQuote, error: pendingError } = await service
+              .from("quotes")
+              .update({ status: "aguardando", details: pendingDetails })
+              .eq("id", created.id)
+              .eq("status", created.status)
+              .select("*")
+              .maybeSingle();
+            if (pendingError) throw pendingError;
+            if (!pendingQuote) throw new Error("O orçamento mudou antes de entrar na fila.");
+
+            const moneyText = Number(created.amount).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+            const customerName = String(created.customer_name || "").trim();
+            const lines = [
+              customerName ? `Olá, ${customerName}!` : "Olá!",
+              "",
+              "A proposta de serviço da Benittes está pronta:",
+              "",
+              `🔧 Serviço: ${created.title}`,
+              `🚗 Veículo: ${created.vehicle || "Não informado"}`,
+              `💰 Valor total: ${moneyText}`,
+              "",
+              "Status: *Pendente de aprovação*",
+              "Para aprovar, responda *APROVAR*.",
+              "Para recusar, responda *RECUSAR*.",
+            ];
+            if (fichaUrl) lines.push("", `Acompanhe sua ficha: ${fichaUrl}`);
+            const normalizedPhone = phoneDigits.length <= 11 && !phoneDigits.startsWith("55") ? `55${phoneDigits}` : phoneDigits;
             const { error: outboxError } = await service.from("whatsapp_outbox").upsert({
-              phone: normalized,
-              message: msg,
-              kind: resource === "work-orders" ? "os_quote" : "quote",
+              phone: normalizedPhone,
+              message: lines.join("\n"),
+              kind: "quote",
               related_id: created.id,
-              dedupe_key: `auto-quote:${resource}:${created.id}`,
+              dedupe_key: `auto-quote:quotes:${created.id}`,
               status: "pending",
             }, { onConflict: "dedupe_key", ignoreDuplicates: true });
-            if (outboxError) throw outboxError;
-
-            if (resource === "quotes") {
-              const pendingDetails = { ...(created.details || {}), aprovacao: "pendente" };
-              const { data: pendingQuote, error: pendingError } = await service
-                .from("quotes")
-                .update({ status: "aguardando", details: pendingDetails })
-                .eq("id", created.id)
-                .select("*")
-                .maybeSingle();
-              if (pendingError) throw pendingError;
-              if (pendingQuote) mapped[0] = fromDomainRow("quotes", pendingQuote as Record<string, unknown>);
+            if (outboxError) {
+              await service.from("quotes").update({ status: created.status, details: currentDetails }).eq("id", created.id).eq("status", "aguardando");
+              throw outboxError;
             }
+            mapped[0] = fromDomainRow("quotes", pendingQuote as Record<string, unknown>);
           }
         } catch (error) {
-          console.error("[quote-whatsapp] Não foi possível colocar a confirmação na fila:", error instanceof Error ? error.message : error);
+          console.error("[quote-whatsapp] Não foi possível enfileirar a proposta:", error instanceof Error ? error.message : error);
         }
       }
     }

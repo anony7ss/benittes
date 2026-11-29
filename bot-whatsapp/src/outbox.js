@@ -18,8 +18,8 @@ function automaticMessageEnabled(item, settings) {
   if (kind.startsWith("2fa_") || kind === "direct" || kind === "chat_manual") return true;
   if (settings?.automations_enabled === false) return false;
   if (kind === "quote" || kind === "os_quote") return settings?.auto_send_quotes !== false;
+  if (kind === "reminder_quote") return false;
   if (kind === "reminder_appointment") return settings?.appointment_reminders_enabled === true;
-  if (kind === "reminder_quote") return settings?.quote_followups_enabled === true;
   if (kind === "reminder_service") return settings?.service_followups_enabled === true;
   if (kind === "owner_human") return settings?.notify_on_human_transfer !== false;
   if (kind === "owner_quote") return settings?.notify_on_quote_response !== false;
@@ -216,7 +216,6 @@ export async function processarOutboxPendente() {
       }
 
       // Preserve a short gap between queued messages, but don't hold the worker
-      // idle after the final (often just-created quote) has already been sent.
       if (itemIndex < pending.length - 1) await sleep(900);
     }
   } finally {
