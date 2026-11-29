@@ -490,11 +490,18 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
         return;
       }
 
-      const result = await responderOrcamento({ decisao: decision }, {
-        telefone,
-        nome: nomeCliente,
-        jid,
-      });
+      let result;
+      try {
+        result = await responderOrcamento({ decisao: decision }, {
+          telefone,
+          nome: nomeCliente,
+          jid,
+        });
+      } catch (error) {
+        logError('Orçamento', `Falha inesperada ao registrar a resposta: ${error?.message || error}`);
+        logLatency('Atendimento / falha na decisão de orçamento', performance.now() - enqueuedAt, `fila ${Math.round(chatQueueWaitMs)}ms`);
+        return;
+      }
       if (result?.ok) {
         void reactToMessage(socket, message.key, decision === 'aprovado' ? '✅' : '❌').catch(() => {});
         logAction('Orçamento', `Resposta ${decision} registrada sem mensagem ao cliente (${telefone || jid}).`);
@@ -510,11 +517,23 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
       cleanText.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(),
     );
     if (hasExplicitDecision) {
-      const result = await responderOrcamento({ decisao: approvalDecision, servico: cleanText }, { telefone, nome: nomeCliente, jid });
+      let result;
+      try {
+        result = await responderOrcamento({ decisao: approvalDecision, servico: cleanText }, { telefone, nome: nomeCliente, jid });
+      } catch (error) {
+        logError('Orçamento', `Falha inesperada ao registrar a resposta: ${error?.message || error}`);
+        try {
+          await sendHumanizedMessage(socket, jid, 'Não consegui confirmar sua resposta agora. Pode tentar novamente em instantes?', { immediate: true });
+        } catch (sendError) {
+          logError('Orçamento', `Também não foi possível enviar o retorno ao cliente: ${sendError?.message || sendError}`);
+        }
+        logLatency('Atendimento / falha na decisão de orçamento', performance.now() - enqueuedAt, `fila ${Math.round(chatQueueWaitMs)}ms`);
+        return;
+      }
       const reply = result?.ok
         ? approvalDecision === 'aprovado'
-          ? `✅ *${result.tipo === 'Ordem de Serviço' ? 'Serviço autorizado' : 'Orçamento aprovado'}!*${result.servico ? `\n${result.servico}` : ''}${result.ficha_url ? `\n\nAcompanhe sua ficha:\n${result.ficha_url}` : '\n\nSua aprovação foi registrada.'}`
-          : `❌ *Recusa registrada.*${result.servico ? `\n${result.servico}` : ''}\n\nSe quiser consultar a ficha ou conversar sobre outra opção, é só me chamar.${result.ficha_url ? `\n${result.ficha_url}` : ''}`
+          ? `*${result.ja_registrada ? 'Aprovação já confirmada' : result.tipo === 'Ordem de Serviço' ? 'Serviço aprovado' : 'Orçamento aprovado'}*${result.servico ? `\n${result.servico}` : ''}${result.ficha_url ? `\n\nAcompanhe sua ficha:\n${result.ficha_url}` : ''}`
+          : `*Recusa registrada*${result.servico ? `\n${result.servico}` : ''}${result.ficha_url ? `\n\nAcompanhe sua ficha:\n${result.ficha_url}` : ''}`
         : result?.indisponivel
           ? 'Não consegui confirmar a resposta do orçamento agora. Sua mensagem não foi registrada; tente novamente em instantes.'
         : result?.ambiguo
@@ -524,7 +543,13 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
             : result?.erro === 'Este orçamento ainda não tem todos os preços definidos. A oficina precisa atualizar o valor antes da aprovação.'
               ? 'A oficina ainda está atualizando os valores desse orçamento. Assim que estiver pronto, você poderá aprovar por aqui.'
               : 'Não consegui confirmar essa resposta. Confira se o orçamento ainda está aguardando aprovação ou chame a oficina por aqui.';
-      const sentReply = await sendHumanizedMessage(socket, jid, reply, { immediate: true, linkPreview: false });
+      let sentReply;
+      try {
+        sentReply = await sendHumanizedMessage(socket, jid, reply, { immediate: true, linkPreview: false });
+      } catch (error) {
+        logError('Orçamento', `A resposta foi processada, mas não foi possível enviar a confirmação no WhatsApp: ${error?.message || error}`);
+        return;
+      }
       if (result?.ok) {
         void reactToMessage(socket, message.key, approvalDecision === 'aprovado' ? '✅' : '❌').catch(() => {});
       }

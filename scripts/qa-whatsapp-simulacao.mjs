@@ -22,6 +22,7 @@ let serviceCatalogQueries = 0;
 let lastToolResult = "";
 let providerFailureText = "";
 let quoteMode = "empty";
+let quoteRaceWon = false;
 let createdWorkOrders = [];
 let quoteUpdates = [];
 const useRealProvider = process.env.QA_REAL_PROVIDER === "1";
@@ -145,6 +146,12 @@ const server = createServer(async (req, res) => {
     if (req.method === "PATCH") {
       const body = JSON.parse(rawBody || "{}");
       quoteUpdates.push(body);
+      if (quoteMode === "race") {
+        quoteRaceWon = true;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end("[]");
+        return;
+      }
       if (req.headers.prefer?.includes("return=representation")) {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ id: "qa-quote-1" }));
@@ -164,8 +171,24 @@ const server = createServer(async (req, res) => {
           details: { aprovacao: "pendente", items: [{ id: "item-1", name: "Troca de óleo", qty: 1, unit_price: 180, approved: true }] },
           total: 180, reference: "ORC-QA-1", customer_name: "Cliente QA", vehicle_plate: "ABC1D23",
         }];
+    if (quoteMode === "race" && quoteRaceWon) {
+      quotes[0].status = "concluido";
+      quotes[0].details = {
+        ...(quoteUpdates.at(-1)?.details || {}),
+        aprovacao: "aprovado",
+      };
+    }
+    if (quoteMode === "already-approved") {
+      quotes[0].status = "concluido";
+      quotes[0].details = {
+        ...(quoteUpdates.at(-1)?.details || {}),
+        aprovacao: "aprovado",
+      };
+    }
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify(quotes));
+    res.end(req.headers.accept?.includes("vnd.pgrst.object+json")
+      ? JSON.stringify(quotes[0] || null)
+      : JSON.stringify(quotes));
     return;
   }
   if (url.pathname.startsWith("/rest/v1/work_orders")) {
@@ -182,8 +205,15 @@ const server = createServer(async (req, res) => {
       res.end(JSON.stringify({ id: "qa-os-1" }));
       return;
     }
+    const quoteFilter = url.searchParams.get("quote_id") || "";
+    const quoteId = quoteFilter.startsWith("eq.") ? quoteFilter.slice(3) : "";
+    const matchingOrders = quoteId
+      ? createdWorkOrders.filter((item) => item.quote_id === quoteId)
+      : [];
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(req.headers.accept?.includes("vnd.pgrst.object+json") ? "null" : "[]");
+    res.end(req.headers.accept?.includes("vnd.pgrst.object+json")
+      ? JSON.stringify(matchingOrders[0] || null)
+      : JSON.stringify(matchingOrders));
     return;
   }
   if (url.pathname.startsWith("/rest/v1/services")) {
@@ -354,6 +384,20 @@ try {
   assert.equal(createdWorkOrders.length, 1, "uma OS foi criada, sem duplicação");
   assert.equal(createdWorkOrders[0].quote_id, "qa-quote-1", "OS mantém vínculo com o orçamento aprovado");
 
+  quoteMode = "already-approved";
+  const repeatedApproval = await responderOrcamento({ decisao: "aprovado" }, { telefone: "5551999990000" });
+  assert.equal(repeatedApproval.ok, true, "nova mensagem de aprovação reconhece o resultado já salvo");
+  assert.equal(repeatedApproval.ja_registrada, true, "resposta repetida não é reportada como erro");
+  assert.equal(createdWorkOrders.length, 1, "resposta repetida não duplica a OS");
+
+  quoteMode = "race";
+  quoteRaceWon = false;
+  const racedApproval = await responderOrcamento({ decisao: "aprovado" }, { telefone: "5551999990000" });
+  assert.equal(racedApproval.ok, true, "retry confirma a aprovação já gravada em corrida concorrente");
+  assert.equal(racedApproval.ja_registrada, true, "retry informa resultado existente sem erro falso");
+  assert.equal(racedApproval.os_criada, true, "retry confirma a OS vinculada sem duplicá-la");
+  assert.equal(createdWorkOrders.length, 1, "retry concorrente não duplica a OS já vinculada");
+
   quoteMode = "empty";
   const unknownApproval = await responderOrcamento({ decisao: "aprovado" }, { telefone: "5551999990000" });
   assert.equal(unknownApproval.encontrou, false, "não inventa aprovação sem orçamento pendente");
@@ -401,8 +445,10 @@ try {
   quoteMode = "approval";
   const approvalReply = await simulate("Aprovar orçamento", "qa-approval-reply");
   const approvalText = approvalReply.find((item) => typeof item.payload.text === "string")?.payload.text || "";
-  assert.match(approvalText, /Aprovado!/i, "confirma a aprovação com texto natural");
+  assert.match(approvalText, /Orçamento aprovado/i, "confirma a aprovação com texto natural");
   assert.match(approvalText, /\/f\/[A-Za-z0-9_-]{10}/, "envia o link curto para acompanhar a ficha");
+  assert.doesNotMatch(approvalText, /^•/m, "mensagem de aprovação não vira marcador de lista");
+  assert.doesNotMatch(approvalText, /localhost|127\.0\.0\.1/i, "mensagem nunca envia link local ao cliente");
   assert.doesNotMatch(approvalText, /aviso à equipe|não consegui confirmar o aviso/i, "não mostra falha de notificação interna ao cliente");
   quoteMode = "empty";
 

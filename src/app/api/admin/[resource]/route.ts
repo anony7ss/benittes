@@ -25,6 +25,21 @@ const TABLE_ALIASES: Record<string, string> = {
 const READ_ONLY_RESOURCES = new Set(["inventory-movements", "work-order-events"]);
 const PAGE_SIZE = 500;
 
+function publicSiteBaseUrl(requestOrigin: string) {
+  const configured = process.env.PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_SITE_URL || requestOrigin;
+  try {
+    const url = new URL(configured);
+    const host = url.hostname.toLowerCase();
+    if (["localhost", "127.0.0.1", "0.0.0.0", "::1"].includes(host) || host.endsWith(".localhost")) {
+      return "https://benittesoficina.com.br";
+    }
+    if (url.protocol !== "https:") return "https://benittesoficina.com.br";
+    return url.origin;
+  } catch {
+    return "https://benittesoficina.com.br";
+  }
+}
+
 type PageResponse<T> = {
   data: T[] | null;
   error: { message: string; code?: string } | null;
@@ -842,7 +857,7 @@ export async function POST(
             const template = !configuredTemplate || legacyTemplates.includes(configuredTemplate)
               ? "Olá, {{nome}}! Tudo bem?\n\nA equipe da {{oficina}} preparou esta proposta de serviço:\n\n🔧 Serviço: {{servico}}\n🚗 Veículo: {{veiculo}}\n💰 Valor: {{valor}}\n\nStatus: *Pendente de aprovação*\n\n✅ Para aprovar, responda *APROVAR*.\n❌ Para recusar, responda *RECUSAR*.\n\n{{link}}"
               : configuredTemplate;
-            const publicBaseUrl = String(process.env.PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_SITE_URL || request.nextUrl.origin).replace(/\/$/, "");
+            const publicBaseUrl = publicSiteBaseUrl(request.nextUrl.origin);
             let publicShortToken = String(created.details?.public_short_token || "");
             if (approvalMode === "link" && resource === "quotes" && !/^[A-Za-z0-9_-]{10}$/.test(publicShortToken)) {
               const previousTokens = Array.isArray(created.details?.public_short_tokens)

@@ -479,6 +479,36 @@ async function criarOSParaOrcamentoAprovado(quote) {
   return marcarVinculo({ id: String(created.id), reference: created.reference || null });
 }
 
+async function respostaOrcamentoJaProcessada(quote, isApproved) {
+  const expectedDecision = isApproved ? 'aprovado' : 'recusado';
+  if (quote?.details?.aprovacao !== expectedDecision) return null;
+  let workOrder = null;
+  let workOrderError = null;
+  if (isApproved) {
+    try {
+      workOrder = await criarOSParaOrcamentoAprovado(quote);
+    } catch (error) {
+      workOrderError = error?.message || String(error);
+      logWarn('Orçamento', `Decisão já registrada; a OS ainda precisa de atenção: ${workOrderError}`);
+    }
+  }
+  const shortToken = String(quote.details?.public_short_token || '');
+  return {
+    ok: true,
+    ja_registrada: true,
+    tipo: 'Orçamento',
+    servico: quote.reference,
+    placa: quote.vehicle_plate,
+    valor: positiveAmount(quote.total) ? moneyBR(quote.total) : null,
+    decisao: expectedDecision,
+    novo_status: STATUS_LABELS[quote.status] || quote.status,
+    os_criada: Boolean(workOrder?.id),
+    os_id: workOrder?.id || null,
+    os_erro: workOrderError,
+    ficha_url: /^[A-Za-z0-9_-]{10}$/.test(shortToken) ? `${config.publicSiteUrl}/f/${shortToken}` : null,
+  };
+}
+
 export async function responderOrcamento({ decisao, placa = '', servico = '', motivo = '' }, context = {}) {
   const approvalStartedAt = performance.now();
   const phone = String(context.telefone || '').replace(/\D/g, '');
@@ -556,6 +586,27 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
   );
   const matchedPendingCount = pendingOsRows.length + pendingQuoteRows.length;
   const pendingByPhoneCount = pendingOsByPhone.length + pendingQuotesByPhone.length;
+  if (matchedPendingCount === 0 && pendingByPhoneCount === 0) {
+    const expectedDecision = isApproved ? 'aprovado' : 'recusado';
+    const previouslyHandledQuotes = (quoteRows || []).filter((r) =>
+      r.details?.aprovacao === expectedDecision
+      && phoneMatchesVariations(r.phone, variations)
+      && (!cleanPlaca || String(r.vehicle_plate || '').toUpperCase().replace(/[^A-Z0-9]/g, '') === cleanPlaca)
+      && matchesService(r),
+    );
+    if (previouslyHandledQuotes.length === 1) {
+      const alreadyHandled = await respostaOrcamentoJaProcessada(previouslyHandledQuotes[0], isApproved);
+      if (alreadyHandled) return alreadyHandled;
+    }
+    if (previouslyHandledQuotes.length > 1) {
+      return {
+        ok: false,
+        encontrou: true,
+        ambiguo: true,
+        mensagem: 'Encontrei mais de um orçamento com essa resposta. Informe a placa ou o serviço para localizar o certo.',
+      };
+    }
+  }
   if (matchedPendingCount === 0 && pendingByPhoneCount > 0) {
     return {
       ok: false,
@@ -601,7 +652,30 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
       logWarn('Orçamento OS', `Falha ao gravar aprovação: ${error.message}`);
       return { ok: false, indisponivel: true, erro: 'Não foi possível salvar a resposta agora.' };
     }
-    if (!data) return { ok: false, erro: 'Este orçamento já recebeu uma resposta.' };
+    if (!data) {
+      const { data: latestOrder, error: latestOrderError } = await supabase
+        .from('work_orders')
+        .select('id,reference,vehicle_plate,total,status,details')
+        .eq('id', pendingOs.id)
+        .maybeSingle();
+      if (latestOrderError) {
+        logWarn('Orçamento OS', `Não foi possível confirmar uma resposta concorrente: ${latestOrderError.message}`);
+        return { ok: false, indisponivel: true, erro: 'Não foi possível confirmar a resposta agora.' };
+      }
+      if (latestOrder?.details?.aprovacao === (isApproved ? 'aprovado' : 'recusado')) {
+        return {
+          ok: true,
+          ja_registrada: true,
+          tipo: 'Ordem de Serviço',
+          servico: latestOrder.reference,
+          placa: latestOrder.vehicle_plate,
+          valor: positiveAmount(latestOrder.total) ? moneyBR(latestOrder.total) : null,
+          decisao: isApproved ? 'aprovado' : 'recusado',
+          novo_status: STATUS_LABELS[latestOrder.status] || latestOrder.status,
+        };
+      }
+      return { ok: false, erro: 'Este serviço já recebeu uma resposta diferente.' };
+    }
 
     logAction('Orçamento OS', `${pendingOs.reference} (${pendingOs.vehicle_plate || phone}) -> ${isApproved ? 'APROVADO' : 'RECUSADO'}`);
     const ownerAlertStartedAt = performance.now();
@@ -673,7 +747,47 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
       logWarn('Orçamento', `Falha ao gravar aprovação: ${error.message}`);
       return { ok: false, indisponivel: true, erro: 'Não foi possível salvar a resposta agora.' };
     }
-    if (!data) return { ok: false, erro: 'Este orçamento já recebeu uma resposta.' };
+    if (!data) {
+      // Um retry pode chegar depois de outra execução já ter gravado a decisão.
+      // Releia por ID e devolva o estado efetivo, sem duplicar aviso à equipe.
+      const { data: latestQuote, error: latestQuoteError } = await supabase
+        .from('quotes')
+        .select('id,phone,reference,vehicle_plate,total,status,details,customer_name,valid_until,client_id,vehicle_id,created_by,notes')
+        .eq('id', pendingQuote.id)
+        .maybeSingle();
+      if (latestQuoteError) {
+        logWarn('Orçamento', `Não foi possível confirmar uma resposta concorrente: ${latestQuoteError.message}`);
+        return { ok: false, indisponivel: true, erro: 'Não foi possível confirmar a resposta agora.' };
+      }
+      if (latestQuote?.details?.aprovacao !== (isApproved ? 'aprovado' : 'recusado')) {
+        return { ok: false, erro: 'Este orçamento já recebeu uma resposta diferente.' };
+      }
+      let workOrder = null;
+      let workOrderError = null;
+      if (isApproved) {
+        try {
+          workOrder = await criarOSParaOrcamentoAprovado(latestQuote);
+        } catch (error) {
+          workOrderError = error?.message || String(error);
+          logWarn('Orçamento', `A resposta já estava registrada, mas não foi possível confirmar a OS vinculada: ${workOrderError}`);
+        }
+      }
+      const shortToken = String(latestQuote.details?.public_short_token || '');
+      return {
+        ok: true,
+        ja_registrada: true,
+        tipo: 'Orçamento',
+        servico: latestQuote.reference,
+        placa: latestQuote.vehicle_plate,
+        valor: positiveAmount(latestQuote.total) ? moneyBR(latestQuote.total) : null,
+        decisao: isApproved ? 'aprovado' : 'recusado',
+        novo_status: STATUS_LABELS[latestQuote.status] || latestQuote.status,
+        os_criada: Boolean(workOrder?.id),
+        os_id: workOrder?.id || null,
+        os_erro: workOrderError,
+        ficha_url: /^[A-Za-z0-9_-]{10}$/.test(shortToken) ? `${config.publicSiteUrl}/f/${shortToken}` : null,
+      };
+    }
 
     let workOrder = null;
     let workOrderError = null;

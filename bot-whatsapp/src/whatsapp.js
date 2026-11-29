@@ -1,6 +1,5 @@
 import NodeCache from '@cacheable/node-cache';
 import baileysPkg, {
-  Browsers,
   DisconnectReason,
   useMultiFileAuthState,
   fetchLatestBaileysVersion,
@@ -335,7 +334,7 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
       creds: state.creds,
       keys: makeCacheableSignalKeyStore(state.keys, pino({ level: 'silent' })),
     },
-    browser: Browsers.ubuntu('Chrome'),
+    browser: ['Benittes Oficina', 'Chrome', '1.0.0'],
     generateHighQualityLinkPreview: false,
     syncFullHistory: false,
     shouldSyncHistoryMessage: () => false,
@@ -477,9 +476,12 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
         logSuccess('WhatsApp', `Conectado com sucesso! (PID ${process.pid})`);
       }
 
-      // Garante pré-chaves atualizadas no servidor do WhatsApp para evitar "Aguardando mensagem"
+      // Atualiza as pré-chaves em segundo plano. Não bloqueie o socket aberto
+      // nem o processamento das primeiras mensagens aguardando esta rotina.
       if (typeof sock.uploadPreKeysToServerIfRequired === 'function') {
-        await sock.uploadPreKeysToServerIfRequired().catch(() => {});
+        sock.uploadPreKeysToServerIfRequired().catch((error) => {
+          logWarn('WhatsApp', `Não foi possível atualizar as pré-chaves agora: ${error?.message || error}`);
+        });
       }
 
       if (preKeyInterval) clearInterval(preKeyInterval);

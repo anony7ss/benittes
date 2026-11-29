@@ -10,6 +10,21 @@ dotenv.config({ path: path.resolve(__dirname, '../.env') });
 dotenv.config({ path: path.resolve(__dirname, '../../.env.local') });
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
+function publicSiteUrlFromEnv() {
+  const configured = process.env.PUBLIC_SITE_URL || process.env.SITE_URL || '';
+  try {
+    const url = new URL(configured);
+    const host = url.hostname.toLowerCase();
+    if (['localhost', '127.0.0.1', '0.0.0.0', '::1'].includes(host) || host.endsWith('.localhost')) {
+      return 'https://benittesoficina.com.br';
+    }
+    if (url.protocol !== 'https:') return 'https://benittesoficina.com.br';
+    return url.toString().replace(/\/$/, '');
+  } catch {
+    return 'https://benittesoficina.com.br';
+  }
+}
+
 export const config = {
   supabaseUrl: process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '',
   supabaseAnonKey: process.env.SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '',
@@ -21,7 +36,7 @@ export const config = {
   groqApiKey: process.env.GROQ_API_KEY || '',
   groqWhisperModel: process.env.GROQ_WHISPER_MODEL || 'whisper-large-v3-turbo',
   workshopName: process.env.WORKSHOP_NAME || 'Benittes Oficina Mecânica',
-  publicSiteUrl: process.env.PUBLIC_SITE_URL || process.env.SITE_URL || '',
+  publicSiteUrl: publicSiteUrlFromEnv(),
 };
 
 export function getMissingRuntimeConfig() {
