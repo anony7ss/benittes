@@ -119,10 +119,14 @@ async function processQuoteFollowups(settings, now) {
     for (const quote of data) {
     const approval = String(quote.details?.aprovacao || 'pendente').toLowerCase();
     if (['aprovado', 'recusado', 'cancelado'].includes(approval)) continue;
+    const shortToken = String(quote.details?.public_short_token || '').trim();
     const token = String(quote.details?.public_token || '').trim();
-    const link = token && config.publicSiteUrl
-      ? `${config.publicSiteUrl.replace(/\/$/, '')}/orcamento/${encodeURIComponent(token)}`
-      : '';
+    const siteUrl = String(config.publicSiteUrl || 'https://benittesoficina.com.br').replace(/\/$/, '');
+    const link = /^[A-Za-z0-9_-]{22}$/.test(shortToken)
+      ? `${siteUrl}/f/${shortToken}`
+      : /^[a-f0-9]{64}$/i.test(token)
+        ? `${siteUrl}/orcamento/${encodeURIComponent(token)}`
+        : '';
     const message = applyTemplate(settings.quote_followup_message, {
       nome: quote.customer_name || 'cliente',
       oficina: config.workshopName,

@@ -330,7 +330,7 @@ try {
   config.opencodeApiKey = "";
   const unavailable = await simulate("Quero informações da oficina", "qa-no-provider");
   config.opencodeApiKey = previousKey;
-  assert.ok(unavailable.some((item) => item.payload.text?.includes("temporariamente indisponível")), "ausência da chave gera fallback seguro");
+  assert.ok(unavailable.some((item) => item.payload.text?.includes("não consegui responder agora")), "ausência da chave gera um retorno simples sem prometer resposta humana");
 
   if (!useRealProvider) {
     const requestsBeforeFailure = modelRequests;
@@ -349,6 +349,8 @@ try {
   const approvedQuote = await responderOrcamento({ decisao: "aprovado" }, { telefone: "5551999990000" });
   assert.equal(approvedQuote.ok, true, "registra aprovação inequívoca no banco simulado");
   assert.equal(approvedQuote.os_criada, true, "abre OS no banco simulado após aprovação");
+  assert.match(approvedQuote.ficha_url, /^https?:\/\/[^/]+\/f\/[A-Za-z0-9_-]{22}$/, "aprovação fornece link curto e não expõe token longo");
+  assert.match(String(quoteUpdates.at(-1)?.details?.public_short_token || ""), /^[A-Za-z0-9_-]{22}$/, "token curto da ficha fica salvo no orçamento");
   assert.equal(createdWorkOrders.length, 1, "uma OS foi criada, sem duplicação");
   assert.equal(createdWorkOrders[0].quote_id, "qa-quote-1", "OS mantém vínculo com o orçamento aprovado");
 
@@ -395,6 +397,14 @@ try {
   assert.deepEqual(repeatedReminderPass.map((batch) => batch.length), [200, 1], "itens repetidos são reconhecidos em todas as páginas");
   assert.equal(reminderOutboxKeys.size, 201, "a repetição não cria envios duplicados");
   session.appointment_reminders_enabled = false;
+
+  quoteMode = "approval";
+  const approvalReply = await simulate("Aprovar orçamento", "qa-approval-reply");
+  const approvalText = approvalReply.find((item) => typeof item.payload.text === "string")?.payload.text || "";
+  assert.match(approvalText, /Aprovado!/i, "confirma a aprovação com texto natural");
+  assert.match(approvalText, /\/f\/[A-Za-z0-9_-]{22}/, "envia o link curto para acompanhar a ficha");
+  assert.doesNotMatch(approvalText, /aviso à equipe|não consegui confirmar o aviso/i, "não mostra falha de notificação interna ao cliente");
+  quoteMode = "empty";
 
   const providerMode = useRealProvider ? `provedor real (${config.opencodeModel})` : "provedor local simulado";
   console.log(`QA WhatsApp concluído com ${providerMode}: conversa, ferramenta, segurança, pausa, aprovação/recusa e criação de OS, consulta de status, expediente fechado, agendamento, lembretes em lote/idempotência e encaminhamento humano. WhatsApp e Supabase reais não foram acessados.`);

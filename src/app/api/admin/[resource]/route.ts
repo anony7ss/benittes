@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { DOMAIN_TABLE_BY_MODULE, fromDomainRow, toDomainPayload } from "../../../../lib/domainTables";
@@ -841,10 +842,19 @@ export async function POST(
             const template = !configuredTemplate || legacyTemplates.includes(configuredTemplate)
               ? "Olá, {{nome}}! Tudo bem?\n\nA equipe da {{oficina}} preparou esta proposta de serviço:\n\n🔧 Serviço: {{servico}}\n🚗 Veículo: {{veiculo}}\n💰 Valor: {{valor}}\n\nStatus: *Pendente de aprovação*\n\n✅ Para aprovar, responda *APROVAR*.\n❌ Para recusar, responda *RECUSAR*.\n\n{{link}}"
               : configuredTemplate;
-            const publicToken = String(created.details?.public_token || "");
             const publicBaseUrl = String(process.env.PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_SITE_URL || request.nextUrl.origin).replace(/\/$/, "");
-            const quoteLink = approvalMode === "link" && /^[a-f0-9]{64}$/i.test(publicToken)
-              ? `${publicBaseUrl}/orcamento/${publicToken}`
+            let publicShortToken = String(created.details?.public_short_token || "");
+            if (approvalMode === "link" && resource === "quotes" && !/^[A-Za-z0-9_-]{22}$/.test(publicShortToken)) {
+              publicShortToken = randomBytes(16).toString("base64url");
+              const details = { ...(created.details || {}), public_short_token: publicShortToken };
+              const { error: shortTokenError } = await service
+                .from("quotes")
+                .update({ details })
+                .eq("id", created.id);
+              if (shortTokenError) throw shortTokenError;
+            }
+            const quoteLink = approvalMode === "link" && resource === "quotes" && /^[A-Za-z0-9_-]{22}$/.test(publicShortToken)
+              ? `${publicBaseUrl}/f/${publicShortToken}`
               : "";
             let msg = applyMessageTemplate(template, {
               nome: created.customer_name || "cliente",

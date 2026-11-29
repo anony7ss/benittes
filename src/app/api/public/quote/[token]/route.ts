@@ -70,10 +70,11 @@ function totalAfterQuoteDiscount(subtotal: number, fullSubtotal: number, details
 }
 
 async function buildPublicPayload(supabase: ReturnType<typeof getAdminClient>, token: string) {
+  const tokenField = /^[a-f0-9]{64}$/i.test(token) ? "public_token" : "public_short_token";
   const { data: quote, error: quoteErr } = await supabase
     .from("quotes")
     .select("id,reference,customer_name,phone,vehicle_plate,client_id,vehicle_id,created_by,total,notes,status,valid_until,details,created_at,updated_at")
-    .contains("details", { public_token: token })
+    .contains("details", { [tokenField]: token })
     .maybeSingle();
 
   if (quoteErr) {
@@ -184,7 +185,7 @@ export async function GET(
   try {
     const { token } = await context.params;
     const cleanToken = String(token ?? "").trim();
-    if (!/^[a-f0-9]{64}$/i.test(cleanToken)) {
+    if (!/^(?:[a-f0-9]{64}|[A-Za-z0-9_-]{22})$/i.test(cleanToken)) {
       return NextResponse.json({ error: "Link inválido." }, { status: 400 });
     }
 
@@ -215,7 +216,7 @@ export async function POST(
   try {
     const { token } = await context.params;
     const cleanToken = String(token ?? "").trim();
-    if (!/^[a-f0-9]{64}$/i.test(cleanToken)) {
+    if (!/^(?:[a-f0-9]{64}|[A-Za-z0-9_-]{22})$/i.test(cleanToken)) {
       return NextResponse.json({ error: "Link inválido." }, { status: 400 });
     }
 
@@ -252,7 +253,7 @@ export async function POST(
     const { data: quote, error: quoteErr } = await supabase
       .from("quotes")
       .select("id,reference,total,status,valid_until,details,updated_at,notes,customer_name,phone,vehicle_plate,client_id,vehicle_id,created_by")
-      .contains("details", { public_token: cleanToken })
+      .contains("details", { [/^[a-f0-9]{64}$/i.test(cleanToken) ? "public_token" : "public_short_token"]: cleanToken })
       .maybeSingle();
 
     if (quoteErr) {

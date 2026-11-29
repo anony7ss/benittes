@@ -361,26 +361,35 @@ export function QuotesView({ session }: { session: { user: { id: string } } }) {
     return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
   }
 
-  async function ensurePublicToken(row: PanelRecord): Promise<string> {
-    const existing = String(detail(row, "public_token") ?? "").trim();
-    if (/^[a-f0-9]{64}$/i.test(existing)) return existing;
-    const token = generatePublicToken();
+  function generateShortPublicToken(): string {
+    if (typeof crypto === "undefined" || typeof crypto.getRandomValues !== "function") {
+      throw new Error("Este navegador não oferece geração segura de links.");
+    }
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    const binary = Array.from(bytes, (byte) => String.fromCharCode(byte)).join("");
+    return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  }
+
+  async function ensurePublicShortToken(row: PanelRecord): Promise<string> {
+    const existing = String(detail(row, "public_short_token") ?? "").trim();
+    if (/^[A-Za-z0-9_-]{22}$/.test(existing)) return existing;
+    const token = generateShortPublicToken();
     const existingDetails =
       row.details && typeof row.details === "object" ? row.details : {};
     await patchRecord(row.id, {
-      details: { ...existingDetails, public_token: token },
+      details: { ...existingDetails, public_short_token: token },
     });
     return token;
   }
 
   async function openPublicSheet(row: PanelRecord) {
-    const token = await ensurePublicToken(row);
-    window.open(`/orcamento/${token}`, "_blank", "noopener,noreferrer");
+    const token = await ensurePublicShortToken(row);
+    window.open(`/f/${token}`, "_blank", "noopener,noreferrer");
   }
 
   async function copyPublicLink(row: PanelRecord) {
-    const token = await ensurePublicToken(row);
-    const url = `${window.location.origin}/orcamento/${token}`;
+    const token = await ensurePublicShortToken(row);
+    const url = `${window.location.origin}/f/${token}`;
     try {
       await navigator.clipboard.writeText(url);
       setNotice(`Link da ficha online de "${row.title}" copiado!`);
@@ -396,8 +405,8 @@ export function QuotesView({ session }: { session: { user: { id: string } } }) {
     }
     const baseUrl = whatsappApprovalUrl(row, "orcamento");
     if (waMode === "link") {
-      const token = await ensurePublicToken(row);
-      const sheetUrl = `${window.location.origin}/orcamento/${token}`;
+      const token = await ensurePublicShortToken(row);
+      const sheetUrl = `${window.location.origin}/f/${token}`;
       const separator = baseUrl.includes("?text=") ? "%0A%0A" : "";
       const extraText = encodeURIComponent(
         `Acesse sua ficha online para aprovar ou acompanhar o serviço em tempo real:\n${sheetUrl}`,
@@ -613,6 +622,7 @@ export function QuotesView({ session }: { session: { user: { id: string } } }) {
           validade: form.validade || null,
           items: form.items.filter((it) => it.name.trim() !== ""),
           public_token: String(existingDetails.public_token || generatePublicToken()),
+          public_short_token: String(existingDetails.public_short_token || generateShortPublicToken()),
           service_id: form.service_id || null,
           pricing_mode: form.pricing_mode || null,
           pricing_rule_id: form.pricing_rule_id || null,

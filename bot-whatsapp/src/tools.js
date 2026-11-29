@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { supabase } from './supabase.js';
 import config from './config.js';
 import { obterVariacoesTelefone, normalizarTelefoneBR } from './phone-utils.js';
@@ -642,8 +643,12 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
     if (isApproved && !hasFinalApprovalPrice(pendingQuote)) {
       return { ok: false, erro: 'Este orçamento ainda não tem todos os preços definidos. A oficina precisa atualizar o valor antes da aprovação.' };
     }
+    const publicShortToken = /^[A-Za-z0-9_-]{22}$/.test(String(pendingQuote.details?.public_short_token || ''))
+      ? String(pendingQuote.details.public_short_token)
+      : randomBytes(16).toString('base64url');
     const nextDetails = {
       ...(pendingQuote.details || {}),
+      public_short_token: publicShortToken,
       aprovacao: isApproved ? 'aprovado' : 'recusado',
       ...(isApproved ? { aprovado_em: today } : { recusado_em: today, motivo_recusa: motivo || null }),
       respondido_via: 'whatsapp',
@@ -712,6 +717,7 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
       os_automatica_desativada: workOrder?.disabled === true,
       os_erro: workOrderError,
       aviso_oficina: ownerAlerted,
+      ficha_url: `${String(config.publicSiteUrl || 'https://benittesoficina.com.br').replace(/\/$/, '')}/f/${publicShortToken}`,
     };
   }
 
