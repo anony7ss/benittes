@@ -354,8 +354,30 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
         return messageStore.get(key.id);
       }
 
-      // Não devolva a última mensagem do banco sem filtrar pelo ID: isso
-      // poderia entregar uma conversa de outra cliente a um retry incorreto.
+      // Retries podem chegar depois de uma reinicialização, quando o cache RAM
+      // foi perdido. Busca apenas pelo ID exato e só reconstrói mensagens de
+      // texto; nunca usa a mensagem mais recente nem dados de outro contato.
+      const lookupStartedAt = performance.now();
+      try {
+        const { data, error } = await supabase
+          .from('whatsapp_messages')
+          .select('body,media_type')
+          .eq('message_key', String(key.id))
+          .eq('direction', 'outgoing')
+          .maybeSingle();
+        if (error) throw error;
+        const body = typeof data?.body === 'string' ? data.body : '';
+        if (body && (!data?.media_type || data.media_type === 'text')) {
+          const recoveredMessage = { conversation: body };
+          saveToMessageStore(key.id, recoveredMessage, key.remoteJid);
+          logInfo('WhatsApp', `Conteúdo da mensagem ${key.id} recuperado para retransmissão.`);
+          return recoveredMessage;
+        }
+      } catch (error) {
+        logWarn('WhatsApp', `Falha ao recuperar mensagem ${key.id} para retransmissão: ${error?.message || error}`);
+      } finally {
+        logLatency('WhatsApp / recuperar mensagem para retry', performance.now() - lookupStartedAt);
+      }
       return undefined;
     },
   });

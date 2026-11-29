@@ -259,7 +259,7 @@ export function iniciarProcessadorOutbox(socket) {
 
   pollInterval = setInterval(() => {
     processarOutboxPendente().catch(() => {});
-  }, 6000);
+  }, 2000);
   if (pollInterval.unref) pollInterval.unref();
 
   updateStatus('outbox', 'Ativo');
