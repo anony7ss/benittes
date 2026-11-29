@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Checkbox } from "@/components/ui/checkbox";
 import QRCode from "qrcode";
 import {
@@ -105,6 +105,8 @@ export function WhatsAppBotView() {
   const [outbox, setOutbox] = useState<OutboxRow[]>([]);
   const [outboxStats, setOutboxStats] = useState({ pending: 0, sent: 0, failed: 0 });
   const [loading, setLoading] = useState(true);
+  const [statusLoadError, setStatusLoadError] = useState("");
+  const statusRequestInFlight = useRef(false);
   const [busyAction, setBusyAction] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
@@ -148,13 +150,21 @@ export function WhatsAppBotView() {
   const [sendingTest, setSendingTest] = useState(false);
 
   const loadStatus = useCallback(async () => {
+    if (statusRequestInFlight.current) return;
+    statusRequestInFlight.current = true;
     try {
       const res = await fetch("/api/admin/whatsapp/action", {
         credentials: "same-origin",
         cache: "no-store",
       });
-      if (!res.ok) return;
+      if (!res.ok) {
+        setStatusLoadError(res.status === 401 || res.status === 403
+          ? "Sua sessão não tem acesso ao status do bot. Atualize a página e entre novamente, se necessário."
+          : "Não foi possível atualizar o status do bot. Tentando novamente automaticamente.");
+        return;
+      }
       const json = (await res.json()) as { session: BotSession | null };
+      setStatusLoadError("");
       if (json.session) {
         setBot(json.session);
         if (!settingsHydrated) {
@@ -190,8 +200,11 @@ export function WhatsAppBotView() {
           setSettingsHydrated(true);
         }
       }
+    } catch {
+      setStatusLoadError("Sem conexão com o painel do bot. O status será atualizado automaticamente quando a conexão voltar.");
     } finally {
       setLoading(false);
+      statusRequestInFlight.current = false;
     }
   }, [settingsHydrated]);
 
@@ -470,6 +483,12 @@ export function WhatsAppBotView() {
               </div>
               <AdminStatusBadge status={statusBadge.status} label={statusBadge.label} />
             </div>
+
+            {statusLoadError && (
+              <p className="admin-form-error" role="status" style={{ marginBottom: 12 }}>
+                {statusLoadError}
+              </p>
+            )}
 
             {loading ? (
               <p style={{ color: "var(--admin-muted)", fontSize: 13 }}>Carregando status…</p>
