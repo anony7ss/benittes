@@ -9,6 +9,7 @@ import {
   logOutgoing,
   logAction,
   logInfo,
+  logLatency,
   logWarn,
   logError,
   startSpinner,
@@ -16,15 +17,15 @@ import {
   stopSpinner,
   updateStatus,
 } from './terminal.js';
-import { downloadMediaMessage, normalizeMessageContent } from '@whiskeysockets/baileys';
+import { normalizeMessageContent } from '@whiskeysockets/baileys';
 import { transcreverAudio } from './transcribe.js';
 import { clientePediuAudio, gerarAudioVoz } from './tts.js';
 import { sanitizarMensagemWhatsApp } from './format-cleaner.js';
-import { getPhoneMatchKeys, getSupportedImageMime, isSafeWhatsAppJid, readAsyncIterableWithLimit, sanitizeUntrustedText } from './security-utils.js';
+import { getPhoneMatchKeys, getSupportedImageMime, isSafeWhatsAppJid, sanitizeUntrustedText } from './security-utils.js';
 import { setAiStatus } from './ai-status.js';
 import { createCircuitBreaker } from './circuit-breaker.js';
-import { supabase } from './supabase.js';
-import { isChatAiPaused, registrarMensagemChat } from './web-sync.js';
+import { getBotSessionRuntimeConfig, isChatAiPaused, registrarMensagemChat } from './web-sync.js';
+import { downloadMediaBuffer } from './media-cache.js';
 
 const MAX_TOOL_ARGUMENT_CHARS = 12_000;
 const MAX_TOOL_CALLS_PER_TURN = 4;
@@ -41,6 +42,8 @@ const TOOL_READ_CACHE_TTL_MS = Object.freeze({
 const inboundRate = new Map();
 const messageQueues = new Map();
 const toolResultCache = new Map();
+let openAiClientCache = null;
+let openAiClientCacheKey = '';
 
 const aiCircuit = createCircuitBreaker({
   name: 'ai-provider',
@@ -83,7 +86,9 @@ function serializarMensagemPorChat(chatKey, work) {
 
 function getOpenAIClient() {
   if (!config.opencodeApiKey) return null;
-  return new OpenAI({
+  const cacheKey = `${config.opencodeApiKey}\u0000${config.opencodeBaseUrl}`;
+  if (openAiClientCache && openAiClientCacheKey === cacheKey) return openAiClientCache;
+  openAiClientCache = new OpenAI({
     apiKey: config.opencodeApiKey,
     baseURL: config.opencodeBaseUrl,
     timeout: 25_000,
@@ -93,6 +98,8 @@ function getOpenAIClient() {
       'x-opencode-session': 'benittes-oficina-bot-session',
     },
   });
+  openAiClientCacheKey = cacheKey;
+  return openAiClientCache;
 }
 
 export async function testarConexaoIA() {
@@ -102,6 +109,7 @@ export async function testarConexaoIA() {
     updateStatus('ai', 'Sem chave OPENCODE_API_KEY');
     return false;
   }
+  const probeStartedAt = performance.now();
   try {
     await client.chat.completions.create({
       model: config.opencodeModel,
@@ -110,8 +118,10 @@ export async function testarConexaoIA() {
     });
     setAiStatus({ connected: true, model: config.opencodeModel });
     updateStatus('ai', `Conectada (${config.opencodeModel})`);
+    logLatency('Provedor IA / teste de conexão', performance.now() - probeStartedAt, config.opencodeModel);
     return true;
   } catch (err) {
+    logLatency('Provedor IA / teste de conexão', performance.now() - probeStartedAt, `${config.opencodeModel}; falha`);
     setAiStatus({ connected: false, model: null });
     updateStatus('ai', `Erro: ${err?.message || 'falha'}`);
     return false;
@@ -145,6 +155,18 @@ function clientePerguntaCatalogoServicos(texto) {
   const pedeLista = /\b(quais|que|qual)\b.{0,35}\bservicos?\b/.test(normalizado);
   const pedeDisponibilidade = /\b(voces|vcs|oficina|faz|fazer|fazem|realiza|realizam|oferece|oferecem|tem)\b.{0,70}\b(servico|revisao|diagnostico|troca|oleo|freio|embreagem|suspensao|alinhamento|balanceamento|pneu|bateria|injecao|ar condicionado|motor|cambio)\b/.test(normalizado);
   return pedePreco || pedePrecoDeServico || pedeCatalogo || pedeLista || pedeDisponibilidade;
+}
+
+function respostaRapidaSaudacao(texto) {
+  const normalized = String(texto || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!/^(oi+|ola+|bom dia|boa tarde|boa noite|tudo bem|oi tudo bem|ola tudo bem)$/.test(normalized)) return null;
+  return 'Olá! Tudo bem? Sou a assistente virtual da Benittes Oficina Mecânica. Como posso ajudar com seu veículo?';
 }
 
 async function executarFerramentaComCache(nome, args, context, turnCalls) {
@@ -259,8 +281,7 @@ async function extrairConteudoMensagem(message, socket) {
     try {
       let buffer = videoThumbnail;
       if (!buffer) {
-        const stream = await downloadMediaMessage(message, 'stream', {}, { reuploadRequest: socket.updateMediaMessage });
-        buffer = await readAsyncIterableWithLimit(stream, MAX_INBOUND_MEDIA_BYTES);
+        buffer = await downloadMediaBuffer(message, socket, MAX_INBOUND_MEDIA_BYTES);
       }
       const mime = getSupportedImageMime(buffer);
       if (!mime) throw new Error('A mídia recebida não é uma imagem suportada.');
@@ -391,17 +412,28 @@ function detectarDecisaoDeOrcamento(text) {
   return null;
 }
 
-export async function processarMensagemComIA({ socket, message, jid, telefone, nomeCliente }) {
+export async function processarMensagemComIA({ socket, message, jid, telefone, nomeCliente, botConfig: providedBotConfig = null, messageLoggedBeforeAi = false }) {
   if (!isSafeWhatsAppJid(jid)) return;
 
+  const enqueuedAt = performance.now();
   return serializarMensagemPorChat(telefone || jid, async () => {
+    const latencyStartedAt = performance.now();
+    const chatQueueWaitMs = latencyStartedAt - enqueuedAt;
+    const chatKey = telefone || jid;
+    let modelDurationMs = 0;
+    let toolDurationMs = 0;
+    let modelCallCount = 0;
     const phoneKeys = new Set(getPhoneMatchKeys(telefone || jid));
-    const { data: botCfg, error: configError } = await supabase
-      .from('whatsapp_bot_session')
-      .select('ai_enabled, ai_paused_phones, response_mode')
-      .eq('id', 'default')
-      .maybeSingle();
-    if (configError || !botCfg) {
+    let botCfg = providedBotConfig;
+    if (!botCfg) {
+      try {
+        botCfg = await getBotSessionRuntimeConfig();
+      } catch (configError) {
+        logWarn('IA', `Configuração indisponível; mensagem ignorada por segurança: ${configError?.message || configError}`);
+        return;
+      }
+    }
+    if (!botCfg) {
       logWarn('IA', 'Configuração de pausa indisponível; mensagem ignorada por segurança.');
       return;
     }
@@ -425,14 +457,18 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
 
     const cleanText = sanitizeUntrustedText(text, 6000);
     logIncoming(nomeCliente || telefone || jid, isAudio ? `[Áudio] ${cleanText}` : cleanText);
-    await registrarMensagemChat({
-      phone: telefone || jid,
-      direction: 'incoming',
-      senderName: nomeCliente || null,
-      body: cleanText,
-      mediaType: extracted.mediaType ?? (isAudio ? 'audio' : imageDataUrl ? 'image' : null),
-      messageKey: message?.key?.id || null,
-    });
+    // O handler do WhatsApp já salvou a mensagem original. Só atualize quando
+    // a transcrição de áudio acrescentar conteúdo que ainda não foi registrado.
+    if (!messageLoggedBeforeAi || isAudio) {
+      void registrarMensagemChat({
+        phone: telefone || jid,
+        direction: 'incoming',
+        senderName: nomeCliente || null,
+        body: cleanText,
+        mediaType: extracted.mediaType ?? (isAudio ? 'audio' : imageDataUrl ? 'image' : null),
+        messageKey: message?.key?.id || null,
+      });
+    }
 
     if (isRateLimited(telefone || jid)) {
       logWarn('Rate Limit', `Excesso de mensagens de ${telefone || jid}`);
@@ -443,6 +479,7 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
       const decision = detectarDecisaoDeOrcamento(cleanText);
       if (!decision) {
         logInfo('IA Silenciosa', `Mensagem sem decisão clara de orçamento ignorada para ${telefone || jid}.`);
+        logLatency('Atendimento / modo apenas orçamento', performance.now() - enqueuedAt, `fila ${Math.round(chatQueueWaitMs)}ms`);
         return;
       }
 
@@ -456,6 +493,7 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
       } else {
         logInfo('Orçamento', `Nenhuma resposta ${decision} foi registrada (${telefone || jid}).`);
       }
+      logLatency('Atendimento / decisão de orçamento', performance.now() - enqueuedAt, `fila ${Math.round(chatQueueWaitMs)}ms`);
       return;
     }
 
@@ -484,13 +522,14 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
           : result?.encontrou === false
             ? 'Não encontrei um orçamento aguardando aprovação para este número. Envie a placa do veículo ou peça à oficina para reenviar o orçamento por este WhatsApp.'
             : result?.erro || 'Não consegui registrar a resposta do orçamento. A equipe pode conferir por aqui.';
-      const sentReply = await sendHumanizedMessage(socket, jid, reply);
-      await registrarMensagemChat({
+      const sentReply = await sendHumanizedMessage(socket, jid, reply, { immediate: true });
+      void registrarMensagemChat({
         phone: telefone || jid,
         direction: 'outgoing',
         senderName: 'Bot IA',
         body: reply,
         messageKey: sentReply?.key?.id || null,
+        insertOnly: true,
       });
       if (result?.ok) {
         logAction('Orçamento', `Resposta ${approvalDecision} registrada diretamente para ${telefone || jid}.`);
@@ -502,12 +541,14 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
     }
 
     if (mediaError) {
-      await sendHumanizedMessage(socket, jid, mediaError);
-      await registrarMensagemChat({
+      const sentReply = await sendHumanizedMessage(socket, jid, mediaError, { immediate: true });
+      void registrarMensagemChat({
         phone: telefone || jid,
         direction: 'outgoing',
         senderName: 'Bot IA',
         body: mediaError,
+        messageKey: sentReply?.key?.id || null,
+        insertOnly: true,
       });
       logOutgoing(nomeCliente || telefone || jid, mediaError);
       return;
@@ -516,7 +557,25 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
     const secIn = verificarSegurancaEntrada(cleanText);
     if (secIn.bloqueado) {
       logWarn('Guardrail', `Bloqueado (${secIn.motivo}) de ${telefone || jid}`);
-      await sendHumanizedMessage(socket, jid, secIn.resposta);
+      await sendHumanizedMessage(socket, jid, secIn.resposta, { immediate: true });
+      return;
+    }
+
+    const quickGreeting = respostaRapidaSaudacao(cleanText);
+    if (quickGreeting) {
+      const sentMessage = await sendHumanizedMessage(socket, jid, quickGreeting, { immediate: true });
+      addMessage(chatKey, 'user', cleanText);
+      addMessage(chatKey, 'assistant', quickGreeting);
+      void registrarMensagemChat({
+        phone: chatKey,
+        direction: 'outgoing',
+        senderName: 'Bot IA',
+        body: quickGreeting,
+        messageKey: sentMessage?.key?.id || null,
+        insertOnly: true,
+      });
+      logOutgoing(nomeCliente || telefone || jid, quickGreeting);
+      logLatency('Resposta direta / saudação', performance.now() - enqueuedAt, `fila ${Math.round(chatQueueWaitMs)}ms`);
       return;
     }
 
@@ -526,25 +585,24 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
         socket,
         jid,
         'Olá! Nosso atendimento automático está temporariamente indisponível. Um atendente da oficina responderá em breve.',
+        { immediate: true },
       );
+      logLatency('Resposta alternativa / provedor indisponível', performance.now() - enqueuedAt, `fila ${Math.round(chatQueueWaitMs)}ms`);
       return;
     }
 
-    await reactToMessage(socket, jid, message.key, '👀');
+    void reactToMessage(socket, message.key, '👀').catch(() => {});
     startSpinner('Processando com IA...');
 
-    const chatKey = telefone || jid;
     try {
-      const history = getHistory(chatKey);
-      const { data: audioConfig } = await supabase
-        .from('whatsapp_bot_session')
-        .select('ai_model, audio_mode, audio_voice')
-        .eq('id', 'default')
-        .maybeSingle();
-
+      const history = getHistory(chatKey)
+        .slice(-16)
+        .map((entry) => typeof entry.content === 'string'
+          ? { ...entry, content: entry.content.slice(-1_200) }
+          : entry);
       const modelToUse = imageDataUrl
         ? config.opencodeVisionModel
-        : (audioConfig?.ai_model || config.opencodeModel);
+        : (botCfg.ai_model || config.opencodeModel);
 
       const userContent = imageDataUrl
         ? [
@@ -567,15 +625,25 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
         calls += 1;
         updateSpinner(`Consultando IA (${calls})...`);
 
-        const response = await aiCircuit.execute(() =>
-          client.chat.completions.create({
-            model: modelToUse,
-            messages,
-            tools: ferramentasSchema,
-            tool_choice: 'auto',
-            temperature: 0.25,
-          }),
-        );
+        const modelStartedAt = performance.now();
+        let response;
+        try {
+          modelCallCount += 1;
+          response = await aiCircuit.execute(() =>
+            client.chat.completions.create({
+              model: modelToUse,
+              messages,
+              tools: ferramentasSchema,
+              tool_choice: 'auto',
+              temperature: 0.25,
+              max_tokens: 350,
+            }),
+          );
+        } finally {
+          const duration = performance.now() - modelStartedAt;
+          modelDurationMs += duration;
+          logLatency(`Provedor IA / chamada ${modelCallCount}`, duration, modelToUse);
+        }
 
         const choice = response.choices?.[0]?.message;
         if (!choice) break;
@@ -595,14 +663,21 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
             logAction('Tool', pularCatalogo
               ? 'listarServicos ignorada (sem pedido de serviço/preço)'
               : `${fnName}(${JSON.stringify(parsedArgs)})`);
-            const result = pularCatalogo
-              ? { ok: false, consulta_pulada: true, mensagem: 'Não consultei o catálogo: a pessoa não pediu serviços ou preços. Responda sem inventar preços e pergunte se quer uma cotação, se necessário.' }
-              : await executarFerramentaComCache(fnName, parsedArgs, {
-                  telefone,
-                  nome: nomeCliente,
-                  jid,
-                  cacheKey: chatKey,
-                }, turnToolCalls);
+            const toolStartedAt = performance.now();
+            let result;
+            try {
+              result = pularCatalogo
+                ? { ok: false, consulta_pulada: true, mensagem: 'Não consultei o catálogo: a pessoa não pediu serviços ou preços. Responda sem inventar preços e pergunte se quer uma cotação, se necessário.' }
+                : await executarFerramentaComCache(fnName, parsedArgs, {
+                    telefone,
+                    nome: nomeCliente,
+                    jid,
+                    cacheKey: chatKey,
+                  }, turnToolCalls);
+            } finally {
+              const duration = performance.now() - toolStartedAt;
+              toolDurationMs += duration;
+            }
 
             messages.push({
               role: 'tool',
@@ -628,40 +703,46 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
       const safeReply = sanitizarMensagemWhatsApp(secOut.resposta);
       if (!safeReply) return;
 
-      const audioMode = audioConfig?.audio_mode || 'direct_request';
+      const audioMode = botCfg.audio_mode || 'direct_request';
       const wantsVoice =
         audioMode === 'always' ||
         (audioMode === 'mirror' && isAudio) ||
         clientePediuAudio(cleanText);
 
       let sentAsAudio = false;
+      let messageSendResult = null;
       if (wantsVoice) {
-        const audioResult = await gerarAudioVoz(safeReply, audioConfig?.audio_voice || 'pt-BR-FranciscaNeural');
+        const audioResult = await gerarAudioVoz(safeReply, botCfg.audio_voice || 'pt-BR-FranciscaNeural');
         if (audioResult?.sucesso && Buffer.isBuffer(audioResult.buffer) && audioResult.buffer.length > 0) {
-          await sendHumanizedVoice(socket, jid, audioResult.buffer, {
+          const sentMessage = await sendHumanizedVoice(socket, jid, audioResult.buffer, {
             mimetype: audioResult.mimetype,
             transcription: audioResult.textoFalado || safeReply,
             skipChatLog: true,
+            immediate: true,
           });
           sentAsAudio = true;
+          messageSendResult = sentMessage;
         } else {
           logWarn('TTS', 'Não foi possível gerar a nota de voz; a resposta será enviada em texto.');
-          await sendHumanizedMessage(socket, jid, safeReply, { skipChatLog: true });
+          messageSendResult = await sendHumanizedMessage(socket, jid, safeReply, { skipChatLog: true, immediate: true });
         }
       } else {
-        await sendHumanizedMessage(socket, jid, safeReply, { skipChatLog: true });
+        messageSendResult = await sendHumanizedMessage(socket, jid, safeReply, { skipChatLog: true, immediate: true });
       }
 
       addMessage(chatKey, 'user', cleanText);
       addMessage(chatKey, 'assistant', safeReply);
-      await registrarMensagemChat({
+      void registrarMensagemChat({
         phone: chatKey,
         direction: 'outgoing',
         senderName: 'Bot IA',
         body: safeReply,
         mediaType: sentAsAudio ? 'audio' : 'text',
+        messageKey: messageSendResult?.key?.id || null,
+        insertOnly: true,
       });
       logOutgoing(nomeCliente || telefone || jid, safeReply);
+      logLatency('Resposta completa', performance.now() - enqueuedAt, `fila ${Math.round(chatQueueWaitMs)}ms; atendimento ${Math.round(performance.now() - latencyStartedAt)}ms; provedor ${Math.round(modelDurationMs)}ms/${modelCallCount} chamada(s); ferramentas ${Math.round(toolDurationMs)}ms`);
     } catch (err) {
       stopSpinner();
       logError('IA', err instanceof Error ? err.message : String(err));
@@ -670,7 +751,9 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
         socket,
         jid,
         fallback,
+        { immediate: true },
       );
+      logLatency('Resposta alternativa / erro IA', performance.now() - enqueuedAt, `fila ${Math.round(chatQueueWaitMs)}ms`);
       addMessage(chatKey, 'user', cleanText);
       addMessage(chatKey, 'assistant', fallback);
     }

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { supabase } from './supabase.js';
 import { getAiStatus } from './ai-status.js';
-import { logInfo, logWarn, logAction, setRemoteLogHandler } from './terminal.js';
+import { logInfo, logWarn, logAction, logLatency, setRemoteLogHandler } from './terminal.js';
 import { isLid, resolverLidParaTelefone } from './phone-utils.js';
 import { isSafeWhatsAppJid, isSupportedMediaBuffer, sanitizeUntrustedText } from './security-utils.js';
 import fs from 'fs';
@@ -22,7 +22,10 @@ let lastKnownStatus = 'disconnected';
 let lastKnownPhone = null;
 let lastKnownProfile = null;
 let lastKnownQr = null;
-let cachedAiEnabled = true;
+const BOT_SESSION_CACHE_TTL_MS = 1_000;
+let cachedBotSession = null;
+let cachedBotSessionExpiresAt = 0;
+let botSessionReadPromise = null;
 
 const remoteLogQueue = [];
 const MAX_REMOTE_LOG_QUEUE = 500;
@@ -34,8 +37,11 @@ async function flushRemoteLogs() {
   remoteLogFlushing = true;
   const batch = remoteLogQueue.splice(0, 20);
   try {
-    await supabase.from('whatsapp_logs').insert(batch);
-  } catch {}
+    const { error } = await supabase.from('whatsapp_logs').insert(batch);
+    if (error) console.error(`[web-sync] Falha ao salvar ${batch.length} log(s) no painel: ${error.message}`);
+  } catch (error) {
+    console.error(`[web-sync] Falha de conexão ao salvar logs no painel: ${error?.message || error}`);
+  }
   remoteLogFlushing = false;
   if (remoteLogQueue.length > 0) {
     remoteLogFlushTimer = setTimeout(() => {
@@ -83,10 +89,11 @@ function guardarPausa(phone, control) {
 
 export async function carregarControleChats() {
   try {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('whatsapp_chat_control')
       .select('phone, ai_paused, ai_paused_until')
       .limit(MAX_PAUSED_CHAT_ENTRIES);
+    if (error) throw error;
     if (data) {
       pausedChatsCache.clear();
       for (const row of data) {
@@ -101,7 +108,9 @@ export async function carregarControleChats() {
         }
       }
     }
-  } catch {}
+  } catch (error) {
+    console.error(`[web-sync] Falha ao carregar controles de pausa do chat: ${error?.message || error}`);
+  }
 }
 
 export function isChatAiPaused(phone) {
@@ -156,16 +165,50 @@ export async function pausarIaParaContato(phone, minutes = 120) {
 
 export async function isAiEnabled() {
   try {
-    const { data } = await supabase
-      .from('whatsapp_bot_session')
-      .select('ai_enabled')
-      .eq('id', 'default')
-      .single();
-    if (data && typeof data.ai_enabled === 'boolean') {
-      cachedAiEnabled = data.ai_enabled;
+    const data = await getBotSessionRuntimeConfig();
+    return data?.ai_enabled !== false;
+  } catch {
+    return false;
+  }
+}
+
+export async function getBotSessionRuntimeConfig({ force = false } = {}) {
+  if (!force && cachedBotSession && cachedBotSessionExpiresAt > Date.now()) {
+    return { ...cachedBotSession };
+  }
+  if (botSessionReadPromise) return botSessionReadPromise.then((data) => data ? { ...data } : null);
+
+  botSessionReadPromise = (async () => {
+    const queryStartedAt = performance.now();
+    let data;
+    let error;
+    try {
+      ({ data, error } = await supabase
+        .from('whatsapp_bot_session')
+        .select('bot_enabled,qr_requested,phone_connected,profile_name,ai_enabled,ai_paused_phones,response_mode,ai_model,audio_mode,audio_voice,automations_enabled,auto_send_quotes,auto_quote_message_template,appointment_reminders_enabled,quote_followups_enabled,service_followups_enabled,notify_on_human_transfer,notify_on_quote_response,notify_on_appointment,human_reply_pause_minutes,closed_auto_reply_enabled,closed_auto_reply_message')
+        .eq('id', 'default')
+        .maybeSingle());
+    } finally {
+      logLatency('Supabase / configuração da sessão', performance.now() - queryStartedAt);
     }
-  } catch {}
-  return cachedAiEnabled;
+    if (error) throw error;
+    if (!data) {
+      cachedBotSession = null;
+      cachedBotSessionExpiresAt = 0;
+      return null;
+    }
+    cachedBotSession = { ...data };
+    cachedBotSessionExpiresAt = Date.now() + BOT_SESSION_CACHE_TTL_MS;
+    if (data.phone_connected) lastKnownPhone = data.phone_connected;
+    if (data.profile_name) lastKnownProfile = data.profile_name;
+    return { ...cachedBotSession };
+  })();
+
+  try {
+    return await botSessionReadPromise;
+  } finally {
+    botSessionReadPromise = null;
+  }
 }
 
 export async function salvarMidiaChat(phone, buffer, mediaType, mimetype = '') {
@@ -208,6 +251,7 @@ export async function registrarMensagemChat({
   messageKey = null,
   outboxId = null,
   status = null,
+  insertOnly = false,
 }) {
   try {
     const cleanPhone = String(phone || '').replace(/\D/g, '');
@@ -225,16 +269,34 @@ export async function registrarMensagemChat({
     };
     if (!payload.body) return;
 
+    if (insertOnly) {
+      const { error: insertError } = await supabase.from('whatsapp_messages').insert(payload);
+      if (!insertError) return;
+      if (!messageKey || insertError.code !== '23505') throw insertError;
+      const { error: updateError } = await supabase
+        .from('whatsapp_messages')
+        .update(payload)
+        .eq('message_key', payload.message_key)
+        .eq('direction', direction);
+      if (updateError) throw updateError;
+      return;
+    }
+
     let existingQuery = null;
     if (outboxId) existingQuery = supabase.from('whatsapp_messages').select('id').eq('outbox_id', outboxId).maybeSingle();
     else if (messageKey) existingQuery = supabase.from('whatsapp_messages').select('id').eq('message_key', payload.message_key).maybeSingle();
-    const { data: existing } = existingQuery ? await existingQuery : { data: null };
+    const { data: existing, error: lookupError } = existingQuery ? await existingQuery : { data: null, error: null };
+    if (lookupError) throw lookupError;
     if (existing?.id) {
-      await supabase.from('whatsapp_messages').update(payload).eq('id', existing.id);
+      const { error: updateError } = await supabase.from('whatsapp_messages').update(payload).eq('id', existing.id);
+      if (updateError) throw updateError;
     } else {
-      await supabase.from('whatsapp_messages').insert(payload);
+      const { error: insertError } = await supabase.from('whatsapp_messages').insert(payload);
+      if (insertError) throw insertError;
     }
-  } catch {}
+  } catch (error) {
+    logWarn('WhatsApp', `Falha ao sincronizar mensagem com o painel: ${error?.message || error}`);
+  }
 }
 
 export async function mensagemInboundJaProcessada(messageKey) {
@@ -296,17 +358,15 @@ export async function publicarStatusBot({ status, phone_connected, profile_name,
       ...(typeof bot_enabled === 'boolean' ? { bot_enabled } : {}),
       ...(typeof qr_requested === 'boolean' ? { qr_requested } : {}),
     };
-    await supabase.from('whatsapp_bot_session').upsert(payload, { onConflict: 'id' });
-  } catch {}
+    const { error } = await supabase.from('whatsapp_bot_session').upsert(payload, { onConflict: 'id' });
+    if (error) console.error(`[web-sync] Falha ao salvar status do bot no painel: ${error.message}`);
+  } catch (error) {
+    console.error(`[web-sync] Falha de conexão ao salvar status do bot: ${error?.message || error}`);
+  }
 }
 
 export async function getBotControlState() {
-  const { data, error } = await supabase
-    .from('whatsapp_bot_session')
-    .select('bot_enabled, qr_requested, phone_connected, profile_name')
-    .eq('id', 'default')
-    .maybeSingle();
-  if (error) throw error;
+  const data = await getBotSessionRuntimeConfig();
   if (data?.phone_connected) lastKnownPhone = data.phone_connected;
   if (data?.profile_name) lastKnownProfile = data.profile_name;
   return {
@@ -405,9 +465,8 @@ export function escutarAcoesAdmin({ getSocket, onStart, onStop, onGenerateQr, on
       async (payload) => {
         const row = payload.new;
         if (!row) return;
-        if (typeof row.ai_enabled === 'boolean') {
-          cachedAiEnabled = row.ai_enabled;
-        }
+        cachedBotSession = { ...row };
+        cachedBotSessionExpiresAt = Date.now() + BOT_SESSION_CACHE_TTL_MS;
         const action = row.action_requested;
         if (action) await handleAction(action);
       },

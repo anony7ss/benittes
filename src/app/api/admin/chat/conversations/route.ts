@@ -23,6 +23,85 @@ export async function GET(request: NextRequest) {
 
   const archived = request.nextUrl.searchParams.get("archived") === "1";
   const supabase = getServiceSupabase();
+  const after = request.nextUrl.searchParams.get("after");
+
+  if (after) {
+    const afterMs = Date.parse(after);
+    if (!Number.isFinite(afterMs)) return NextResponse.json({ error: "Cursor de sincronização inválido." }, { status: 400, headers: CHAT_NO_STORE });
+
+    // A pequena sobreposição cobre mensagens gravadas enquanto a consulta
+    // anterior respondia. O cliente deduplica por ID antes de alterar unread.
+    const overlapFrom = new Date(Math.max(0, afterMs - 2_000)).toISOString();
+    const asOf = new Date().toISOString();
+    const [{ data: events, error: eventsError }, { data: bot, error: botError }] = await Promise.all([
+      supabase.from("whatsapp_messages")
+        .select("id,phone,direction,sender_name,body,media_type,media_url,status,created_at")
+        .gte("created_at", overlapFrom)
+        .lte("created_at", asOf)
+        .order("created_at", { ascending: true })
+        .order("id", { ascending: true })
+        .limit(501),
+      supabase.from("whatsapp_bot_session")
+        .select("status,phone_connected,profile_name,last_heartbeat")
+        .eq("id", "default")
+        .maybeSingle(),
+    ]);
+
+    if (eventsError || botError) {
+      return NextResponse.json({ error: "Não foi possível sincronizar as conversas." }, { status: 503, headers: CHAT_NO_STORE });
+    }
+    if ((events?.length ?? 0) > 500) {
+      return NextResponse.json({ resetRequired: true }, { headers: CHAT_NO_STORE });
+    }
+
+    const eventPhones = [...new Set((events ?? []).map((row) => normalizeChatPhone(String(row.phone ?? ""))).filter(Boolean))];
+    let controlsQuery = supabase.from("whatsapp_chat_control")
+      .select("phone,ai_paused,ai_paused_until,is_archived,assigned_to,internal_note,last_read_at,updated_at")
+      .lte("updated_at", asOf)
+      .order("updated_at", { ascending: true })
+      .limit(501);
+    controlsQuery = eventPhones.length
+      ? controlsQuery.or(`updated_at.gte.${overlapFrom},phone.in.(${eventPhones.join(",")})`)
+      : controlsQuery.gte("updated_at", overlapFrom);
+    const { data: changedControls, error: controlsError } = await controlsQuery;
+    if (controlsError) return NextResponse.json({ error: "Não foi possível sincronizar os controles das conversas." }, { status: 503, headers: CHAT_NO_STORE });
+    if ((changedControls?.length ?? 0) > 500) {
+      return NextResponse.json({ resetRequired: true }, { headers: CHAT_NO_STORE });
+    }
+
+    const controlUpdates = (changedControls ?? []).map((row) => ({
+      phone: normalizeChatPhone(String(row.phone ?? "")),
+      control: {
+        aiPaused: Boolean(row.ai_paused && (!row.ai_paused_until || new Date(String(row.ai_paused_until)).getTime() > Date.now())),
+        aiPausedUntil: row.ai_paused_until ? String(row.ai_paused_until) : null,
+        archived: Boolean(row.is_archived),
+        assignedTo: row.assigned_to ? String(row.assigned_to) : null,
+        note: row.internal_note ? String(row.internal_note) : "",
+        lastReadAt: row.last_read_at ? String(row.last_read_at) : null,
+      },
+    })).filter((row) => row.phone);
+
+    const messageEvents = (events ?? []).map((row) => ({
+      id: String(row.id),
+      phone: normalizeChatPhone(String(row.phone ?? "")),
+      direction: String(row.direction),
+      senderName: row.sender_name ? String(row.sender_name) : null,
+      body: String(row.body ?? ""),
+      mediaType: row.media_type ? String(row.media_type) : null,
+      mediaUrl: mediaUrlForStoragePath(row.media_url, row.media_type),
+      status: String(row.status ?? "received"),
+      createdAt: String(row.created_at),
+    })).filter((row) => row.phone);
+
+    return NextResponse.json({
+      incremental: true,
+      cursor: new Date(Date.now() - 2_000).toISOString(),
+      events: messageEvents,
+      controls: controlUpdates,
+      bot: bot ? { status: bot.status, profileName: bot.profile_name, phoneConnected: bot.phone_connected, lastHeartbeat: bot.last_heartbeat } : null,
+    }, { headers: CHAT_NO_STORE });
+  }
+
   const { data: messages, error } = await supabase
     .from("whatsapp_messages")
     .select("id,phone,direction,sender_name,body,media_type,media_url,status,created_at")
@@ -135,5 +214,7 @@ export async function GET(request: NextRequest) {
     conversations,
     members,
     bot: bot ? { status: bot.status, profileName: bot.profile_name, phoneConnected: bot.phone_connected, lastHeartbeat: bot.last_heartbeat } : null,
+    syncCursor: new Date(Date.now() - 2_000).toISOString(),
+    syncMessageIds: recent.map((row) => String(row.id)),
   }, { headers: CHAT_NO_STORE });
 }

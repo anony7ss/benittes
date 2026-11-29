@@ -180,7 +180,7 @@ export function useModuleRecords(moduleName: string, userId: string) {
     try {
       const data = await selectRows<PanelRecord>(moduleName, {
         order: "created_at.desc",
-        limit: "500",
+        limit: "all",
       });
       setRows(data);
     } catch (reason) {

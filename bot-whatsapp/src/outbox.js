@@ -2,12 +2,14 @@ import { supabase } from './supabase.js';
 import { sendHumanizedMedia, sendHumanizedMessage } from './queue.js';
 import { logAction, logError, logInfo, renderBanner, updateStatus } from './terminal.js';
 import { resolverJidWhatsApp } from './phone-utils.js';
-import { registrarMensagemChat, pausarIaParaContato } from './web-sync.js';
+import { getBotSessionRuntimeConfig, registrarMensagemChat, pausarIaParaContato } from './web-sync.js';
 
 let isProcessing = false;
 let realtimeSubscription = null;
 let pollInterval = null;
 let currentSocket = null;
+let lastRecoveryAt = 0;
+const OUTBOX_RECOVERY_INTERVAL_MS = 60_000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -32,22 +34,25 @@ export async function processarOutboxPendente() {
   try {
     const now = new Date();
     const nowIso = now.toISOString();
-    const staleBefore = new Date(now.getTime() - 5 * 60 * 1000).toISOString();
-    const { data: recovered, error: recoveryError } = await supabase
-      .from('whatsapp_outbox')
-      .update({ status: 'pending', processing_at: null, next_attempt_at: nowIso, error: 'Envio retomado após interrupção do processador.' })
-      .eq('status', 'processing')
-      .or(`processing_at.is.null,processing_at.lt.${staleBefore}`)
-      .select('id');
-    if (recoveryError) {
-      logError('Outbox', 'Não foi possível recuperar envios interrompidos: ' + recoveryError.message);
-      return;
+    if (Date.now() - lastRecoveryAt >= OUTBOX_RECOVERY_INTERVAL_MS) {
+      const staleBefore = new Date(now.getTime() - 5 * 60 * 1000).toISOString();
+      const { data: recovered, error: recoveryError } = await supabase
+        .from('whatsapp_outbox')
+        .update({ status: 'pending', processing_at: null, next_attempt_at: nowIso, error: 'Envio retomado após interrupção do processador.' })
+        .eq('status', 'processing')
+        .or(`processing_at.is.null,processing_at.lt.${staleBefore}`)
+        .select('id');
+      if (recoveryError) {
+        logError('Outbox', 'Não foi possível recuperar envios interrompidos: ' + recoveryError.message);
+        return;
+      }
+      lastRecoveryAt = Date.now();
+      if (recovered?.length) logInfo('Outbox', `${recovered.length} envio(s) interrompido(s) retornaram à fila.`);
     }
-    if (recovered?.length) logInfo('Outbox', `${recovered.length} envio(s) interrompido(s) retornaram à fila.`);
 
     const { data: pending, error } = await supabase
       .from('whatsapp_outbox')
-      .select('*')
+      .select('id,phone,message,kind,retry_count,media_type,media_url,ai_pause_minutes,created_at')
       .eq('status', 'pending')
       .lte('next_attempt_at', nowIso)
       .order('created_at', { ascending: true })
@@ -55,16 +60,19 @@ export async function processarOutboxPendente() {
 
     if (error || !pending?.length) return;
 
-    const { data: settings, error: settingsError } = await supabase
-      .from('whatsapp_bot_session')
-      .select('automations_enabled,auto_send_quotes,appointment_reminders_enabled,quote_followups_enabled,service_followups_enabled,notify_on_human_transfer,notify_on_quote_response,notify_on_appointment')
-      .eq('id', 'default')
-      .maybeSingle();
+    let settings = null;
+    let settingsError = null;
+    try {
+      settings = await getBotSessionRuntimeConfig();
+      if (!settings) settingsError = new Error('Configuração do bot não encontrada.');
+    } catch (error) {
+      settingsError = error;
+    }
     if (settingsError) {
       logError('Outbox', 'Não foi possível validar os controles de automação: ' + settingsError.message);
     }
 
-    for (const item of pending) {
+    for (const [itemIndex, item] of pending.entries()) {
       if (!currentSocket) break;
       const canSendWithoutAutomationConfig = String(item.kind || '').startsWith('2fa_') || item.kind === 'direct' || item.kind === 'chat_manual';
       if (settingsError && !canSendWithoutAutomationConfig) continue;
@@ -94,6 +102,7 @@ export async function processarOutboxPendente() {
       if (!claimed?.length) continue;
 
       try {
+        const sendStartedAt = performance.now();
         const isTwoFactorMessage = String(item.kind || '').startsWith('2fa_');
         const cleanDigits = String(item.phone || '').replace(/\D/g, '');
         const normalized = cleanDigits.length <= 11 && !cleanDigits.startsWith('55')
@@ -103,13 +112,6 @@ export async function processarOutboxPendente() {
 
         if (!jid) {
           throw new Error(`Número inválido para WhatsApp: ${item.phone}`);
-        }
-
-        if (typeof currentSocket.assertSessions === 'function') {
-          await currentSocket.assertSessions([jid], true).catch(() => {});
-        }
-        if (typeof currentSocket.presenceSubscribe === 'function') {
-          await currentSocket.presenceSubscribe(jid).catch(() => {});
         }
 
         let sentMessage;
@@ -140,7 +142,7 @@ export async function processarOutboxPendente() {
           });
           if (!messageBody) messageBody = mediaType === 'image' ? '[Imagem enviada]' : mediaType === 'audio' ? '🎤 Áudio enviado' : '[Vídeo enviado]';
         } else {
-          sentMessage = await sendHumanizedMessage(currentSocket, jid, item.message, { senderType: 'admin_manual', skipChatLog: true });
+          sentMessage = await sendHumanizedMessage(currentSocket, jid, item.message, { senderType: 'admin_manual', skipChatLog: true, immediate: true });
         }
         await registrarMensagemChat({
           phone: normalized,
@@ -162,11 +164,6 @@ export async function processarOutboxPendente() {
         }
 
         if (!isTwoFactorMessage && item.kind === 'direct') {
-          const { data: settings } = await supabase
-            .from('whatsapp_bot_session')
-            .select('human_reply_pause_minutes')
-            .eq('id', 'default')
-            .maybeSingle();
           const pauseMinutes = Number(settings?.human_reply_pause_minutes ?? 30);
           if (pauseMinutes > 0) {
             await pausarIaParaContato(normalized, pauseMinutes);
@@ -190,7 +187,10 @@ export async function processarOutboxPendente() {
           logError('Outbox', `Mensagem enviada, mas não foi possível registrar o estado de ${item.id}: ${sentUpdateError.message}`);
         }
 
-        logAction('Outbox', `Enviado (${item.kind || 'direct'}) para ${normalized}`);
+        const queuedAt = Date.parse(String(item.created_at || ''));
+        const queueWaitMs = Number.isFinite(queuedAt) ? Math.max(0, Date.now() - queuedAt) : null;
+        const processMs = Math.round(performance.now() - sendStartedAt);
+        logAction('Outbox', `Enviado (${item.kind || 'direct'}) para ${normalized}; fila ${queueWaitMs === null ? 'n/d' : `${queueWaitMs}ms`}, processo ${processMs}ms.`);
       } catch (err) {
         const retryCount = Number(item.retry_count || 0) + 1;
         const retryStatus = retryCount >= 6 ? 'failed' : 'pending';
@@ -215,7 +215,9 @@ export async function processarOutboxPendente() {
         }
       }
 
-      await sleep(900);
+      // Preserve a short gap between queued messages, but don't hold the worker
+      // idle after the final (often just-created quote) has already been sent.
+      if (itemIndex < pending.length - 1) await sleep(900);
     }
   } finally {
     isProcessing = false;

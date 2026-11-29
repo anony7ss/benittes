@@ -426,8 +426,10 @@ export async function fetchDashboard() {
     messages: ContactMessage[];
     workOrders: PanelRecord[];
     workOrdersForRevenue: PanelRecord[];
+    openWorkOrdersForReceivables: PanelRecord[];
     inventory: PanelRecord[];
     sales: PanelRecord[];
+    openSalesForReceivables: PanelRecord[];
     finance: PanelRecord[];
     counts: {
       todayAppointments: number;
@@ -462,11 +464,33 @@ export function fetchAlerts() {
 
 export async function selectRows<T>(table: string, params: Record<string, string> = {}) {
   const { resource, query } = resolveResource(table, params);
-  const qs = new URLSearchParams(query).toString();
-  const endpoint = `/api/admin/${encodeURIComponent(resource)}${qs ? `?${qs}` : ""}`;
   const headers = await authHeaders();
-  const body = await apiRequest<{ data?: T[] }>(endpoint, { headers });
-  return body.data ?? [];
+  const wantsAll = query.limit === "all";
+  const pageSize = 500;
+  const baseQuery = { ...query };
+  if (wantsAll) baseQuery.limit = String(pageSize);
+
+  const loadPage = async (offset?: number) => {
+    const pageQuery = { ...baseQuery, ...(offset !== undefined ? { offset: String(offset) } : {}) };
+    const qs = new URLSearchParams(pageQuery).toString();
+    const endpoint = `/api/admin/${encodeURIComponent(resource)}${qs ? `?${qs}` : ""}`;
+    const body = await apiRequest<{ data?: T[] }>(endpoint, { headers });
+    return body.data ?? [];
+  };
+
+  if (!wantsAll) return loadPage();
+
+  const rows: T[] = [];
+  for (let offset = 0; ; offset += pageSize) {
+    const page = await loadPage(offset);
+    rows.push(...page);
+    if (page.length < pageSize) {
+      if (query.order === "title.asc") {
+        return rows.sort((a, b) => String((a as { title?: unknown }).title ?? "").localeCompare(String((b as { title?: unknown }).title ?? ""), "pt-BR"));
+      }
+      return rows;
+    }
+  }
 }
 
 export async function insertRow<T>(table: string, value: Record<string, unknown>) {

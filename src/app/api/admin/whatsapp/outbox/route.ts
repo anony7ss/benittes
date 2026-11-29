@@ -14,7 +14,7 @@ export async function GET(request: NextRequest) {
   const supabase = getServiceSupabase();
   const [{ data: items, error }, { count: pending }, { count: sent }, { count: failed }] =
     await Promise.all([
-      supabase.from("whatsapp_outbox").select("*").not("kind", "like", "2fa_%").order("created_at", { ascending: false }).limit(25),
+      supabase.from("whatsapp_outbox").select("id,phone,message,kind,status,error,created_at,retry_count").not("kind", "like", "2fa_%").order("created_at", { ascending: false }).limit(25),
       supabase.from("whatsapp_outbox").select("*", { count: "exact", head: true }).not("kind", "like", "2fa_%").eq("status", "pending"),
       supabase.from("whatsapp_outbox").select("*", { count: "exact", head: true }).not("kind", "like", "2fa_%").eq("status", "sent"),
       supabase.from("whatsapp_outbox").select("*", { count: "exact", head: true }).not("kind", "like", "2fa_%").eq("status", "failed"),
@@ -65,7 +65,7 @@ export async function POST(request: NextRequest) {
       kind: "direct",
       status: "pending",
     })
-    .select("*")
+    .select("id,phone,message,kind,status,error,created_at,retry_count")
     .single();
 
   if (error) return databaseErrorResponse(error);

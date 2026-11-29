@@ -9,7 +9,6 @@ import baileysPkg, {
   isJidStatusBroadcast,
   isJidNewsletter,
   normalizeMessageContent,
-  downloadMediaMessage,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import qrcode from 'qrcode-terminal';
@@ -24,7 +23,7 @@ const authPath = process.env.WHATSAPP_AUTH_DIR
   ? path.resolve(process.env.WHATSAPP_AUTH_DIR)
   : path.resolve(__dirname, '../auth_info_baileys');
 
-import { logInfo, logSuccess, logWarn, logError, startSpinner, stopSpinner } from './terminal.js';
+import { logInfo, logLatency, logSuccess, logWarn, logError, startSpinner, stopSpinner } from './terminal.js';
 import {
   publicarStatusBot,
   registrarMensagemChat,
@@ -33,7 +32,8 @@ import {
   marcarMensagemInboundProcessada,
 } from './web-sync.js';
 import { isLid, registrarMapeamentoLid, resolverLidParaTelefone, resolverLidParaTelefoneAsync } from './phone-utils.js';
-import { isSafeWhatsAppJid, isSupportedMediaBuffer, readAsyncIterableWithLimit, sanitizeUntrustedText } from './security-utils.js';
+import { isSafeWhatsAppJid, isSupportedMediaBuffer, sanitizeUntrustedText } from './security-utils.js';
+import { downloadMediaBuffer } from './media-cache.js';
 import { supabase } from './supabase.js';
 
 const makeWASocket = typeof baileysPkg === 'function' ? baileysPkg : (baileysPkg?.default || baileysPkg);
@@ -74,23 +74,6 @@ async function registrarMensagemRecebidaNoChat(sock, msg, jid) {
     if (phone.length === 10 || phone.length === 11) phone = `55${phone}`;
     if (!/^55\d{10,11}$/.test(phone)) return;
 
-    let mediaUrl = null;
-    if (mediaType) {
-      try {
-        const declaredLength = Number(image?.fileLength || audio?.fileLength || video?.fileLength || 0);
-        if (declaredLength <= MAX_CHAT_MEDIA_BYTES) {
-          const stream = await downloadMediaMessage(msg, 'stream', {}, { reuploadRequest: sock.updateMediaMessage });
-          const buffer = await readAsyncIterableWithLimit(stream, MAX_CHAT_MEDIA_BYTES);
-          if (isSupportedMediaBuffer(buffer, mediaType)) {
-            const mime = String(image?.mimetype || audio?.mimetype || video?.mimetype || '');
-            mediaUrl = await salvarMidiaChat(phone, buffer, mediaType, mime);
-          }
-        }
-      } catch (error) {
-        console.warn(`[whatsapp] Não foi possível guardar mídia recebida (${mediaType}):`, error?.message || error);
-      }
-    }
-
     const body = sanitizeUntrustedText(text, 4000) || (mediaType === 'image' ? '[Imagem recebida]' : mediaType === 'audio' ? '[Áudio recebido]' : mediaType === 'video' ? '[Vídeo recebido]' : '[Mensagem recebida]');
     await registrarMensagemChat({
       phone,
@@ -98,10 +81,35 @@ async function registrarMensagemRecebidaNoChat(sock, msg, jid) {
       senderName: sanitizeUntrustedText(String(msg.pushName || ''), 80) || null,
       body,
       mediaType,
-      mediaUrl,
+      mediaUrl: null,
       messageKey: msg.key?.id || null,
       status: 'received',
+      insertOnly: true,
     });
+
+    // Arquivar o anexo não bloqueia a resposta. A análise/ transcrição usa o
+    // próprio payload do WhatsApp, enquanto este envio ao painel ocorre em paralelo.
+    if (mediaType && msg.key?.id) {
+      void (async () => {
+        try {
+          const declaredLength = Number(image?.fileLength || audio?.fileLength || video?.fileLength || 0);
+          if (declaredLength > MAX_CHAT_MEDIA_BYTES) return;
+          const buffer = await downloadMediaBuffer(msg, sock, MAX_CHAT_MEDIA_BYTES);
+          if (!isSupportedMediaBuffer(buffer, mediaType)) return;
+          const mime = String(image?.mimetype || audio?.mimetype || video?.mimetype || '');
+          const mediaUrl = await salvarMidiaChat(phone, buffer, mediaType, mime);
+          if (!mediaUrl) return;
+          const { error } = await supabase
+            .from('whatsapp_messages')
+            .update({ media_url: mediaUrl })
+            .eq('message_key', String(msg.key.id))
+            .eq('direction', 'incoming');
+          if (error) throw error;
+        } catch (error) {
+          console.warn(`[whatsapp] Não foi possível guardar mídia recebida (${mediaType}):`, error?.message || error);
+        }
+      })();
+    }
   } catch (error) {
     console.warn('[whatsapp] Não foi possível registrar mensagem recebida no chat:', error?.message || error);
   }
@@ -540,6 +548,7 @@ export async function initWhatsApp(onMessageReceived, onConnectionUpdate, { allo
       const msgId = msg.key?.id;
       if (!jid) continue;
       if (!isSafeWhatsAppJid(jid)) continue;
+      const inboundStartedAt = performance.now();
 
       // 2. Ignora mensagens de grupos (@g.us)
       if (jid.endsWith('@g.us')) continue;
@@ -548,6 +557,7 @@ export async function initWhatsApp(onMessageReceived, onConnectionUpdate, { allo
       if (jid.includes('@broadcast')) continue;
 
       if (msgId) {
+        const dedupeStartedAt = performance.now();
         try {
           if (await mensagemInboundJaProcessada(msgId)) {
             logInfo('Entrada', `Mensagem já processada anteriormente; ignorada (${msgId}).`);
@@ -555,6 +565,8 @@ export async function initWhatsApp(onMessageReceived, onConnectionUpdate, { allo
           }
         } catch (error) {
           logWarn('Entrada', `Não foi possível consultar deduplicação persistente (${msgId}): ${error?.message || error}`);
+        } finally {
+          logLatency('WhatsApp / deduplicação Supabase', performance.now() - dedupeStartedAt);
         }
       }
       if (msgId && ehMensagemDuplicada(msgId)) continue;
@@ -571,18 +583,27 @@ export async function initWhatsApp(onMessageReceived, onConnectionUpdate, { allo
           .then(() => {}, () => {});
       }
 
+      const chatPersistStartedAt = performance.now();
       await registrarMensagemRecebidaNoChat(sock, msg, jid);
+      logLatency('WhatsApp / registro da mensagem', performance.now() - chatPersistStartedAt);
 
       // Repassa mensagem filtrada para o callback de negócio
       if (typeof onMessageReceived === 'function') {
         let handled = false;
+        const callbackStartedAt = performance.now();
         try {
           await onMessageReceived(sock, msg);
           handled = true;
         } catch (err) {
           console.error(`[whatsapp] Erro no processamento de mensagem de ${jid}:`, err);
+        } finally {
+          logLatency('WhatsApp / processamento total', performance.now() - inboundStartedAt, `callback ${Math.round(performance.now() - callbackStartedAt)}ms`);
         }
-        if (handled && msgId) await marcarMensagemInboundProcessada(msgId);
+        if (handled && msgId) {
+          const markStartedAt = performance.now();
+          await marcarMensagemInboundProcessada(msgId);
+          logLatency('WhatsApp / marcar processada Supabase', performance.now() - markStartedAt);
+        }
       }
     }
   });

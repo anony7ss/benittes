@@ -357,8 +357,6 @@ export function GalleryView() {
         }).catch(() => undefined);
       }
       if (!uploadSucceeded) setError(message);
-    } finally {
-      await loadItems();
     }
   }
 
@@ -367,12 +365,16 @@ export function GalleryView() {
     setFeedback("");
     const selected = Array.from(files).slice(0, 20);
     if (files.length > 20) setError("Selecione até 20 arquivos por envio.");
-    for (const file of selected) {
-      try {
-        await processFile(file);
-      } catch (reason) {
-        setError(reason instanceof Error ? reason.message : "Arquivo inválido.");
+    try {
+      for (const file of selected) {
+        try {
+          await processFile(file);
+        } catch (reason) {
+          setError(reason instanceof Error ? reason.message : "Arquivo inválido.");
+        }
       }
+    } finally {
+      await loadItems();
     }
   }
 

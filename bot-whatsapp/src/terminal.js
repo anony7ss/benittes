@@ -368,6 +368,14 @@ export function logInfo(tag, message) {
   dispatchRemoteLog('info', tag, cleanMsg);
 }
 
+// Métricas locais de latência: não gravam no Supabase nem chamam o painel.
+export function logLatency(area, durationMs, details = '') {
+  const elapsed = Math.max(0, Math.round(Number(durationMs) || 0));
+  const suffix = details ? ` | ${sanitizeForTerminal(String(details)).slice(0, 180)}` : '';
+  const time = getTimestamp();
+  writeLog(`${colors.gray}[${time}]${colors.reset} ${colors.brightCyan}[ms] [Latência]${colors.reset} ${sanitizeForTerminal(String(area)).slice(0, 60)}: ${elapsed}ms${suffix}`);
+}
+
 export default {
   clearScreen,
   renderBanner,

@@ -105,7 +105,7 @@ export function VehiclesView({ session }: { session: { user: { id: string } } })
   useEffect(() => {
     if (subPage !== "vehicles" || viewMode !== "cards" || workOrdersLoaded) return;
     let active = true;
-    void selectRows<PanelRecord>("work-orders", { order: "created_at.desc", limit: "500" })
+    void selectRows<PanelRecord>("work-orders", { order: "created_at.desc", limit: "all" })
       .then((records) => {
         if (active) setWorkOrders(records);
       })
@@ -185,10 +185,10 @@ export function VehiclesView({ session }: { session: { user: { id: string } } })
     const plate = (row.vehicle || row.title || "").trim().toUpperCase();
     try {
       const [osRows, quoteRows, apptRows, inspRows] = await Promise.all([
-        selectRows<PanelRecord>("panel_records", { module: "eq.work-orders", limit: "200" }).catch(() => []),
-        selectRows<PanelRecord>("panel_records", { module: "eq.quotes", limit: "200" }).catch(() => []),
-        selectRows<PanelRecord>("panel_records", { module: "eq.appointments", limit: "200" }).catch(() => []),
-        selectRows<PanelRecord>("panel_records", { module: "eq.inspections", limit: "200" }).catch(() => []),
+        selectRows<PanelRecord>("panel_records", { module: "eq.work-orders", limit: "all" }).catch(() => []),
+        selectRows<PanelRecord>("panel_records", { module: "eq.quotes", limit: "all" }).catch(() => []),
+        selectRows<PanelRecord>("panel_records", { module: "eq.appointments", limit: "all" }).catch(() => []),
+        selectRows<PanelRecord>("panel_records", { module: "eq.inspections", limit: "all" }).catch(() => []),
       ]);
       const match = (r: PanelRecord) =>
         plate && (r.vehicle ?? "").trim().toUpperCase() === plate;

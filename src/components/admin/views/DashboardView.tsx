@@ -29,8 +29,10 @@ export function DashboardView() {
   const [messages, setMessages] = useState<ContactMessage[]>([]);
   const [workOrders, setWorkOrders] = useState<PanelRecord[]>([]);
   const [workOrdersForRevenue, setWorkOrdersForRevenue] = useState<PanelRecord[]>([]);
+  const [openWorkOrdersForReceivables, setOpenWorkOrdersForReceivables] = useState<PanelRecord[]>([]);
   const [inventory, setInventory] = useState<PanelRecord[]>([]);
   const [sales, setSales] = useState<PanelRecord[]>([]);
+  const [openSalesForReceivables, setOpenSalesForReceivables] = useState<PanelRecord[]>([]);
   const [finance, setFinance] = useState<PanelRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [chartPeriod, setChartPeriod] = useState<RevenuePeriod>(6);
@@ -45,8 +47,10 @@ export function DashboardView() {
         setMessages(res.messages);
         setWorkOrders(res.workOrders);
         setWorkOrdersForRevenue(res.workOrdersForRevenue);
+        setOpenWorkOrdersForReceivables(res.openWorkOrdersForReceivables);
         setInventory(res.inventory);
         setSales(res.sales);
+        setOpenSalesForReceivables(res.openSalesForReceivables);
         setFinance(res.finance);
         setCounts(res.counts);
     } catch (reason) {
@@ -54,8 +58,10 @@ export function DashboardView() {
       setMessages([]);
       setWorkOrders([]);
       setWorkOrdersForRevenue([]);
+      setOpenWorkOrdersForReceivables([]);
       setInventory([]);
       setSales([]);
+      setOpenSalesForReceivables([]);
       setFinance([]);
       setCounts({ todayAppointments: 0, activeWorkOrders: 0, waitingWorkOrders: 0 });
     } finally {
@@ -97,7 +103,7 @@ export function DashboardView() {
         row.status !== "concluido" &&
         row.status !== "cancelado",
     );
-    const openOsAndSales = [...workOrders, ...sales].filter(
+    const openOsAndSales = [...openWorkOrdersForReceivables, ...openSalesForReceivables].filter(
       (row) => row.status !== "concluido" && row.status !== "cancelado" && Number(row.amount ?? 0) > 0,
     );
     const all = [...openFinance, ...openOsAndSales];
@@ -105,7 +111,7 @@ export function DashboardView() {
       total: all.reduce((acc, row) => acc + Number(row.amount ?? 0), 0),
       count: all.length,
     };
-  }, [finance, workOrders, sales]);
+  }, [finance, openWorkOrdersForReceivables, openSalesForReceivables]);
 
   const chartData = useMemo(() => {
     const now = new Date();

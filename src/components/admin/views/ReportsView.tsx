@@ -77,17 +77,17 @@ export function ReportsView() {
         selectRows<PanelRecord>(selectedModule, {
           ...period,
           order: "created_at.desc",
-          limit: "500",
+          limit: "all",
         }),
-        selectRows<PanelRecord>("work-orders", { ...range("updated_at"), status: "eq.concluido", order: "updated_at.desc", limit: "500" }),
-        selectRows<PanelRecord>("sales", { ...period, status: "eq.concluido", order: "created_at.desc", limit: "500" }),
-        selectRows<PanelRecord>("finance", { ...period, status: "eq.concluido", order: "created_at.desc", limit: "500" }),
+        selectRows<PanelRecord>("work-orders", { ...range("updated_at"), status: "eq.concluido", order: "updated_at.desc", limit: "all" }),
+        selectRows<PanelRecord>("sales", { ...period, status: "eq.concluido", order: "created_at.desc", limit: "all" }),
+        selectRows<PanelRecord>("finance", { ...period, status: "eq.concluido", order: "created_at.desc", limit: "all" }),
         selectRows<{ work_order_id: string | null; quantity_delta: number; unit_cost: number; created_at: string }>("inventory-movements", {
           ...period,
           source_type: "eq.work_order",
           select: "work_order_id,quantity_delta,unit_cost,created_at",
           order: "created_at.desc",
-          limit: "500",
+          limit: "all",
         }),
       ]);
       setDreRows({ os: osData, sales: salesData, finance: finData });

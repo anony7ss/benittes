@@ -193,7 +193,7 @@ export function ClientsView({ session }: { session: { user: { id: string } } }) 
         return;
       }
       const resource = section === "vehicles" ? "vehicles" : "finance";
-      const records = await selectRows<PanelRecord>(resource, { order: "created_at.desc", limit: "500" });
+      const records = await selectRows<PanelRecord>(resource, { order: "created_at.desc", limit: "all" });
       if (requestId !== relatedRequestRef.current) return;
       const clientName = String(client.customer_name || client.title || "").trim().toLocaleLowerCase("pt-BR");
       const matched = clientName ? records.filter((record) =>
@@ -369,7 +369,7 @@ export function ClientsView({ session }: { session: { user: { id: string } } }) 
 
       const vehiclePlate = form.vehicle_plate.trim().toUpperCase();
       if (vehicleLinkOpen && vehiclePlate) {
-        const vehicles = await selectRows<PanelRecord>("vehicles", { order: "created_at.desc", limit: "500" });
+        const vehicles = await selectRows<PanelRecord>("vehicles", { order: "created_at.desc", limit: "all" });
         const existingVehicle = vehicles.find((vehicle) =>
           String(vehicle.vehicle || vehicle.title || "").trim().toUpperCase() === vehiclePlate,
         );

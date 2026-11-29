@@ -18,19 +18,19 @@ export function useClientVehicleCatalog() {
     void Promise.all([
       selectRows<PanelRecord>("clients", {
         order: "title.asc",
-        limit: "500",
+        limit: "all",
       }).catch(() => []),
       selectRows<PanelRecord>("vehicles", {
         order: "created_at.desc",
-        limit: "500",
+        limit: "all",
       }).catch(() => []),
       selectRows<PanelRecord>("services", {
         order: "title.asc",
-        limit: "500",
+        limit: "all",
       }).catch(() => []),
       selectRows<PanelRecord>("prices", {
         order: "title.asc",
-        limit: "1000",
+        limit: "all",
       }).catch(() => []),
     ]).then(([cli, veh, srv, prices]) => {
       if (!active) return;

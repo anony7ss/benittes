@@ -5,6 +5,7 @@
 import { registrarMensagemChat } from './web-sync.js';
 import { sanitizarMensagemWhatsApp } from './format-cleaner.js';
 import { isSafeWhatsAppJid, isSupportedMediaBuffer } from './security-utils.js';
+import { logLatency } from './terminal.js';
 
 const queues = new Map();
 const MAX_PENDING_PER_JID = 16;
@@ -90,7 +91,9 @@ export async function sendHumanizedMessage(sock, jid, text, options = {}) {
     maxEmojis: options.maxEmojis ?? 1,
   });
 
+  const queuedAt = performance.now();
   return enqueue(jid, async () => {
+    const sendStartedAt = performance.now();
     if (!options.skipTyping && !options.immediate) {
       // Micro-presença de digitação rápida
       try {
@@ -112,6 +115,7 @@ export async function sendHumanizedMessage(sock, jid, text, options = {}) {
 
     // 3. Envia a mensagem imediatamente com quebras reais
     const sent = await sock.sendMessage(jid, { text: formattedText });
+    logLatency('Envio WhatsApp texto', performance.now() - queuedAt, `fila ${Math.round(sendStartedAt - queuedAt)}ms; rede ${Math.round(performance.now() - sendStartedAt)}ms`);
 
     if (!options.skipChatLog) {
       registrarMensagemChat({
@@ -154,7 +158,9 @@ export async function sendHumanizedVoice(sock, jid, audioBuffer, options = {}) {
     ? options.mimetype.slice(0, 80)
     : 'audio/ogg; codecs=opus';
 
+  const queuedAt = performance.now();
   return enqueue(jid, async () => {
+    const sendStartedAt = performance.now();
     if (!options.skipRecording && !options.immediate) {
       // Simula presença 'gravando áudio...' instantânea (120ms)
       try {
@@ -178,6 +184,7 @@ export async function sendHumanizedVoice(sock, jid, audioBuffer, options = {}) {
       mimetype: voiceMime,
       ptt: true,
     });
+    logLatency('Envio WhatsApp áudio', performance.now() - queuedAt, `fila ${Math.round(sendStartedAt - queuedAt)}ms; rede ${Math.round(performance.now() - sendStartedAt)}ms`);
 
     if (!options.skipChatLog) {
       registrarMensagemChat({
@@ -225,7 +232,9 @@ export async function sendHumanizedMedia(sock, jid, mediaBuffer, options = {}) {
     ? sanitizarMensagemWhatsApp(String(options.caption).slice(0, MAX_TEXT_CHARS), { maxEmojis: 1 })
     : '';
 
+  const queuedAt = performance.now();
   return enqueue(jid, async () => {
+    const sendStartedAt = performance.now();
     if (!options.immediate && typeof sock.sendPresenceUpdate === 'function') {
       try {
         sock.sendPresenceUpdate('composing', jid).catch(() => {});
@@ -240,6 +249,7 @@ export async function sendHumanizedMedia(sock, jid, mediaBuffer, options = {}) {
         ? { video: mediaBuffer, mimetype: mediaMime, ...(caption ? { caption } : {}) }
         : { image: mediaBuffer, mimetype: mediaMime, ...(caption ? { caption } : {}) };
     const sent = await sock.sendMessage(jid, payload);
+    logLatency(`Envio WhatsApp ${mediaType}`, performance.now() - queuedAt, `fila ${Math.round(sendStartedAt - queuedAt)}ms; rede ${Math.round(performance.now() - sendStartedAt)}ms`);
 
     if (!options.skipChatLog) {
       registrarMensagemChat({

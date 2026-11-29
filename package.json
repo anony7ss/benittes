@@ -7,7 +7,10 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "qa:whatsapp": "node scripts/qa-whatsapp-simulacao.mjs",
+    "qa:painel": "node scripts/qa-painel-crud.mjs",
+    "qa:supabase-real": "node scripts/qa-supabase-real.mjs"
   },
   "type": "module",
   "dependencies": {

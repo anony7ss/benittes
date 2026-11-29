@@ -135,21 +135,21 @@ export async function resolverNomeCliente(jid, phone, rawPushName = '') {
         const [{ data: clientRow }, { data: aptRow }] = await Promise.all([
           supabase
             .from('clients')
-            .select('name')
+            .select('full_name')
             .in('phone', phoneVariants)
             .order('created_at', { ascending: false })
             .limit(1)
             .maybeSingle(),
           supabase
             .from('appointments')
-            .select('client_name')
-            .in('client_phone', phoneVariants)
+            .select('customer_name')
+            .in('contact_phone', phoneVariants)
             .order('created_at', { ascending: false })
             .limit(1)
             .maybeSingle(),
         ]);
 
-        const nomeClient = extrairPrimeiroNome(clientRow?.name);
+        const nomeClient = extrairPrimeiroNome(clientRow?.full_name);
         if (nomeClient && nomeClient !== 'Cliente' && nomeClient !== 'Contato') {
           setBounded(knownNamesMap, cleanPhone, nomeClient);
           if (cleanJid) setBounded(knownNamesMap, cleanJid, nomeClient);
@@ -157,7 +157,7 @@ export async function resolverNomeCliente(jid, phone, rawPushName = '') {
           return nomeClient;
         }
 
-        const nomeApt = extrairPrimeiroNome(aptRow?.client_name);
+        const nomeApt = extrairPrimeiroNome(aptRow?.customer_name);
         if (nomeApt && nomeApt !== 'Cliente' && nomeApt !== 'Contato') {
           setBounded(knownNamesMap, cleanPhone, nomeApt);
           if (cleanJid) setBounded(knownNamesMap, cleanJid, nomeApt);
@@ -267,37 +267,25 @@ export async function isClienteComprovado(phone) {
     // 1. Verifica na tabela clients
     const { data: cData } = await supabase
       .from('clients')
-      .select('id, name')
+      .select('id, full_name')
       .in('phone', variants)
       .limit(1)
       .maybeSingle();
 
     if (cData?.id) {
-      return { comprovado: true, name: cData.name || null };
+      return { comprovado: true, name: cData.full_name || null };
     }
 
     // 2. Verifica na tabela appointments
     const { data: aData } = await supabase
       .from('appointments')
-      .select('id, client_name')
-      .in('client_phone', variants)
+      .select('id, customer_name')
+      .in('contact_phone', variants)
       .limit(1)
       .maybeSingle();
 
     if (aData?.id) {
-      return { comprovado: true, name: aData.client_name || null };
-    }
-
-    // 3. Verifica na ficha de anamnese
-    const { data: anData } = await supabase
-      .from('anamnesis')
-      .select('id, client_name')
-      .in('client_phone', variants)
-      .limit(1)
-      .maybeSingle();
-
-    if (anData?.id) {
-      return { comprovado: true, name: anData.client_name || null };
+      return { comprovado: true, name: aData.customer_name || null };
     }
 
     return { comprovado: false };
@@ -401,27 +389,8 @@ export async function resolverTelefoneParaLidAsync(phoneOrJid) {
         return foundLid;
       }
 
-      // 3. Consulta mensagens recentes em whatsapp_messages onde remote_jid é LID
-      const { data: msgRow } = await supabase
-        .from('whatsapp_messages')
-        .select('remote_jid')
-        .in('phone', variants)
-        .ilike('remote_jid', '%@lid%')
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (msgRow?.remote_jid) {
-        const lidFromMsg = String(msgRow.remote_jid).split('@')[0].replace(/\D/g, '');
-        if (lidFromMsg && isLid(lidFromMsg)) {
-          for (const v of variants) {
-            setBounded(phoneToLidMap, v, lidFromMsg);
-          }
-          setBounded(lidToPhoneMap, lidFromMsg, clean);
-          registrarMapeamentoLid({ lid: lidFromMsg, phone: clean });
-          return lidFromMsg;
-        }
-      }
+      // whatsapp_messages armazena telefone normalizado, não o remoteJid.
+      // Vínculos LID confiáveis são recuperados exclusivamente da tabela dedicada.
     } catch {}
   }
 
@@ -461,7 +430,7 @@ export async function resolverLidParaTelefoneAsync(lidOrJid, pushName = '') {
         const { data: client } = await supabase
           .from('clients')
           .select('phone')
-          .ilike('name', `%${safePushName}%`)
+          .ilike('full_name', `%${safePushName}%`)
           .order('created_at', { ascending: false })
           .limit(1)
           .maybeSingle();
@@ -475,14 +444,14 @@ export async function resolverLidParaTelefoneAsync(lidOrJid, pushName = '') {
         // 3. Busca em agendamentos
         const { data: apt } = await supabase
           .from('appointments')
-          .select('client_phone')
-          .ilike('client_name', `%${safePushName}%`)
+          .select('contact_phone')
+          .ilike('customer_name', `%${safePushName}%`)
           .order('created_at', { ascending: false })
           .limit(1)
           .maybeSingle();
 
-        if (apt?.client_phone) {
-          const p = String(apt.client_phone).replace(/\D/g, '');
+        if (apt?.contact_phone) {
+          const p = String(apt.contact_phone).replace(/\D/g, '');
           registrarMapeamentoLid({ lid: cleanLid, phone: p, name: pushName });
           return p;
         }
@@ -591,15 +560,21 @@ export async function resolverJidWhatsApp(sock, telefoneRaw) {
       // Se não há sessão prévia no disco, consulta a API do Baileys
       if (sock && typeof sock.onWhatsApp === 'function') {
         try {
-          const checkSem9 = await sock.onWhatsApp(sem9);
-          if (checkSem9 && checkSem9[0]?.exists) {
-      const jidSem9 = checkSem9[0].jid || sem9;
-      if (isSafeWhatsAppJid(jidSem9)) return jidSem9;
+          // As duas variações são independentes. Consultá-las juntas evita
+          // duas viagens sequenciais à rede quando o primeiro número não existe.
+          const [checkSem9Result, checkCom9Result] = await Promise.allSettled([
+            sock.onWhatsApp(sem9),
+            sock.onWhatsApp(com9),
+          ]);
+          const checkSem9 = checkSem9Result.status === 'fulfilled' ? checkSem9Result.value : null;
+          const checkCom9 = checkCom9Result.status === 'fulfilled' ? checkCom9Result.value : null;
+          if (checkSem9?.[0]?.exists) {
+            const jidSem9 = checkSem9[0].jid || sem9;
+            if (isSafeWhatsAppJid(jidSem9)) return jidSem9;
           }
-          const checkCom9 = await sock.onWhatsApp(com9);
-          if (checkCom9 && checkCom9[0]?.exists) {
-      const jidCom9 = checkCom9[0].jid || com9;
-      if (isSafeWhatsAppJid(jidCom9)) return jidCom9;
+          if (checkCom9?.[0]?.exists) {
+            const jidCom9 = checkCom9[0].jid || com9;
+            if (isSafeWhatsAppJid(jidCom9)) return jidCom9;
           }
         } catch {}
       }

@@ -22,6 +22,23 @@ const TABLE_ALIASES: Record<string, string> = {
 };
 
 const READ_ONLY_RESOURCES = new Set(["inventory-movements", "work-order-events"]);
+const PAGE_SIZE = 500;
+
+type PageResponse<T> = {
+  data: T[] | null;
+  error: { message: string; code?: string } | null;
+};
+
+async function readAllPages<T>(makePage: (from: number, to: number) => PromiseLike<PageResponse<T>>) {
+  const rows: T[] = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await makePage(from, from + PAGE_SIZE - 1);
+    if (error) return { data: null, error };
+    const page = data ?? [];
+    rows.push(...page);
+    if (page.length < PAGE_SIZE) return { data: rows, error: null };
+  }
+}
 
 const FILTERABLE_COLUMNS_BY_TABLE: Record<string, Set<string>> = {
   appointments: new Set(["created_at", "updated_at", "starts_at", "status", "client_id", "vehicle_id"]),
@@ -501,26 +518,30 @@ export async function GET(
       const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
       const dayStart = new Date(`${today}T00:00:00-03:00`).toISOString();
       const nextDayStart = new Date(Date.parse(dayStart) + 24 * 60 * 60 * 1000).toISOString();
-      const recentStart = new Date(Date.now() - 183 * 24 * 60 * 60 * 1000).toISOString();
-      const [msgs, todayAppointmentCount, os, osRevenue, activeOsCount, waitingOsCount, inv, sls, fin] = await Promise.all([
+      const recentStart = new Date(Date.now() - 366 * 24 * 60 * 60 * 1000).toISOString();
+      const [msgs, todayAppointmentCount, os, osRevenue, openOsForReceivables, activeOsCount, waitingOsCount, inv, sls, openSalesForReceivables, fin] = await Promise.all([
         supabase.from("contact_messages").select("id,name,email,status,created_at").order("created_at", { ascending: false }).limit(5),
         supabase.from("appointments").select("id", { count: "exact", head: true }).gte("starts_at", dayStart).lt("starts_at", nextDayStart).neq("status", "cancelado"),
         supabase.from("work_orders").select("id,reference,status,total,customer_name,vehicle_plate,created_at,updated_at,details,client_id,vehicle_id").order("created_at", { ascending: false }).limit(5),
-        supabase.from("work_orders").select("id,reference,status,total,created_at,updated_at,details").eq("status", "concluido").gte("updated_at", recentStart).order("updated_at", { ascending: false }).limit(500),
+        readAllPages((from, to) => supabase.from("work_orders").select("id,reference,status,total,created_at,updated_at,details").eq("status", "concluido").gte("updated_at", recentStart).order("updated_at", { ascending: false }).order("id", { ascending: true }).range(from, to)),
+        readAllPages((from, to) => supabase.from("work_orders").select("id,reference,status,total,created_at,updated_at,details").neq("status", "concluido").neq("status", "cancelado").order("created_at", { ascending: false }).order("id", { ascending: true }).range(from, to)),
         supabase.from("work_orders").select("id", { count: "exact", head: true }).in("status", ["em_andamento", "aguardando"]),
         supabase.from("work_orders").select("id", { count: "exact", head: true }).eq("status", "aguardando"),
-        supabase.from("inventory_items").select("id,name,sku,category,quantity,minimum_quantity,unit,active,created_at,details").eq("active", true).order("created_at", { ascending: false }).limit(500),
-        supabase.from("sales").select("id,reference,status,total,created_at,sold_at,details").gte("created_at", recentStart).order("created_at", { ascending: false }).limit(500),
-        supabase.from("finance_entries").select("id,description,direction,amount,status,created_at,details").eq("direction", "receivable").neq("status", "concluido").neq("status", "cancelado").order("created_at", { ascending: false }).limit(500),
+        readAllPages((from, to) => supabase.from("inventory_items").select("id,name,sku,category,quantity,minimum_quantity,unit,active,created_at,details").eq("active", true).order("created_at", { ascending: false }).order("id", { ascending: true }).range(from, to)),
+        readAllPages((from, to) => supabase.from("sales").select("id,reference,status,total,created_at,sold_at,details").gte("created_at", recentStart).order("created_at", { ascending: false }).order("id", { ascending: true }).range(from, to)),
+        readAllPages((from, to) => supabase.from("sales").select("id,reference,status,total,created_at,sold_at,details").neq("status", "concluido").neq("status", "cancelado").order("created_at", { ascending: false }).order("id", { ascending: true }).range(from, to)),
+        readAllPages((from, to) => supabase.from("finance_entries").select("id,description,direction,amount,status,created_at,details").eq("direction", "receivable").neq("status", "concluido").neq("status", "cancelado").order("created_at", { ascending: false }).order("id", { ascending: true }).range(from, to)),
       ]);
-      const queryError = msgs.error || todayAppointmentCount.error || os.error || osRevenue.error || activeOsCount.error || waitingOsCount.error || inv.error || sls.error || fin.error;
+      const queryError = msgs.error || todayAppointmentCount.error || os.error || osRevenue.error || openOsForReceivables.error || activeOsCount.error || waitingOsCount.error || inv.error || sls.error || openSalesForReceivables.error || fin.error;
       if (queryError) return databaseErrorResponse(queryError);
       return NextResponse.json({
         messages: msgs.data ?? [],
         workOrders: (os.data ?? []).map((r) => fromDomainRow("work-orders", r as unknown as Record<string, unknown>)),
         workOrdersForRevenue: (osRevenue.data ?? []).map((r) => fromDomainRow("work-orders", r as unknown as Record<string, unknown>)),
+        openWorkOrdersForReceivables: (openOsForReceivables.data ?? []).map((r) => fromDomainRow("work-orders", r as unknown as Record<string, unknown>)),
         inventory: (inv.data ?? []).map((r) => fromDomainRow("inventory", r as unknown as Record<string, unknown>)),
         sales: (sls.data ?? []).map((r) => fromDomainRow("sales", r as unknown as Record<string, unknown>)),
+        openSalesForReceivables: (openSalesForReceivables.data ?? []).map((r) => fromDomainRow("sales", r as unknown as Record<string, unknown>)),
         finance: (fin.data ?? []).map((r) => fromDomainRow("finance", r as unknown as Record<string, unknown>)),
         counts: {
           todayAppointments: todayAppointmentCount.count ?? 0,
@@ -533,10 +554,10 @@ export async function GET(
     if (resource === "alerts") {
       if (!hasPanelPermission(staff.member, "dashboard", "read")) return NextResponse.json({ error: "Acesso negado." }, { status: 403 });
       const [msgs, apts, inv, fin] = await Promise.all([
-        supabase.from("contact_messages").select("*").eq("status", "new").order("created_at", { ascending: false }).limit(5),
-        supabase.from("appointments").select("*").eq("status", "novo").order("created_at", { ascending: false }).limit(5),
-        supabase.from("inventory_items").select("*").order("created_at", { ascending: false }).limit(50),
-        supabase.from("finance_entries").select("*").order("created_at", { ascending: false }).limit(50),
+        supabase.from("contact_messages").select("id,name,message").eq("status", "new").order("created_at", { ascending: false }).limit(5),
+        supabase.from("appointments").select("id,title,status,notes,amount,customer_name,contact_phone,vehicle_plate,service_type,starts_at,details,created_at,updated_at").eq("status", "novo").order("created_at", { ascending: false }).limit(5),
+        supabase.from("inventory_items").select("id,name,active,quantity,minimum_quantity,details,created_at,updated_at").order("created_at", { ascending: false }).limit(50),
+        supabase.from("finance_entries").select("id,description,status,notes,amount,party_name,direction,due_at,client_id,supplier_id,details,created_at,updated_at").order("created_at", { ascending: false }).limit(50),
       ]);
       const alertError = msgs.error || apts.error || inv.error || fin.error;
       if (alertError) return databaseErrorResponse(alertError);
@@ -555,6 +576,11 @@ export async function GET(
 
     const searchParams = request.nextUrl.searchParams;
     const requestedOrder = searchParams.get("order");
+    const rawOffset = searchParams.get("offset") ?? "0";
+    const offset = Number(rawOffset);
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > 10_000_000) {
+      return NextResponse.json({ error: "Deslocamento inválido." }, { status: 400 });
+    }
     const requestedColumns = searchParams.get("select") ?? "*";
     const columns = table === "panel_members"
       ? "user_id,email,full_name,role,active,created_at,updated_at,phone,two_factor_enabled"
@@ -577,12 +603,13 @@ export async function GET(
       filter(column: string, operator: string, value: string): DynamicQuery;
       order(column: string, options: { ascending: boolean }): DynamicQuery;
       limit(count: number): DynamicQuery;
+      range(from: number, to: number): DynamicQuery;
     };
 
     let query = supabase.from(table).select(columns) as unknown as DynamicQuery;
     if (!domainTable || FILTERABLE_COLUMNS_BY_TABLE[table]) {
       for (const [column, expression] of searchParams.entries()) {
-        if (column === "select" || column === "order" || column === "limit") continue;
+        if (column === "select" || column === "order" || column === "limit" || column === "offset") continue;
         const rangeMatch = /^(.*)_(from|before)$/.exec(column);
         const filterColumn = rangeMatch ? rangeMatch[1] : column;
         const separator = expression.indexOf(".");
@@ -616,12 +643,16 @@ export async function GET(
       const [column] = requestedOrder.split(".");
       if (!ORDERABLE_COLUMNS_BY_TABLE[table]?.has(column)) return NextResponse.json({ error: "Ordenação não permitida para este recurso." }, { status: 400 });
     }
-    const sqlOrder = requestedOrder === "title.asc" ? null : (requestedOrder ?? defaultOrderForTable(table));
+    const sqlOrder = requestedOrder === "title.asc" ? defaultOrderForTable(table) : (requestedOrder ?? defaultOrderForTable(table));
     if (sqlOrder) {
       const [column, direction] = sqlOrder.split(".");
       query = query.order(column, { ascending: direction !== "desc" });
+      const stableIdColumn = idColumnForTable(table);
+      if (column !== stableIdColumn) {
+        query = query.order(stableIdColumn, { ascending: true });
+      }
     }
-    query = query.limit(limit);
+    query = query.range(offset, offset + limit - 1);
 
     const { data, error } = await query;
     if (error) return databaseErrorResponse(error);

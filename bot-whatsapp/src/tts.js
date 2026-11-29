@@ -1,6 +1,6 @@
 import { EdgeTTS } from '@andresaya/edge-tts';
 import { spawn } from 'child_process';
-import { logAction, logError, logInfo, logWarn } from './terminal.js';
+import { logAction, logError, logInfo, logLatency, logWarn } from './terminal.js';
 import { createCircuitBreaker, isTransientExternalError } from './circuit-breaker.js';
 
 /**
@@ -182,6 +182,7 @@ export function converterParaOggOpus(mp3Buffer) {
  * @returns {Promise<{ sucesso: boolean, buffer?: Buffer, mimetype?: string, textoFalado?: string, erro?: string }>}
  */
 export async function gerarAudioVoz(texto, voz = DEFAULT_VOICE) {
+  const startedAt = performance.now();
   const textoLimpo = limparTextoParaFala(texto);
 
   if (!textoLimpo || textoLimpo.length < 2) {
@@ -243,6 +244,8 @@ export async function gerarAudioVoz(texto, voz = DEFAULT_VOICE) {
       sucesso: false,
       erro: 'Não foi possível gerar o áudio agora.',
     };
+  } finally {
+    logLatency('Síntese de voz TTS', performance.now() - startedAt);
   }
 }
 

@@ -58,7 +58,6 @@ import {
   escutarAcoesAdmin,
   publicarStatusBot,
   getBotControlState,
-  isAiEnabled,
   isChatAiPaused,
   registrarMensagemChat,
 } from './src/web-sync.js';
@@ -71,6 +70,7 @@ import {
   logWarn,
   logError,
   stopSpinner,
+  logLatency,
 } from './src/terminal.js';
 import {
   isLid,
@@ -209,6 +209,7 @@ async function startBot() {
           return;
         }
 
+        const inboundStartedAt = performance.now();
         const closedState = await verificarOficinaFechadaAgora();
         if (closedState.indisponivel) {
           logWarn('Horário', 'Não foi possível confirmar o horário; resposta da IA bloqueada por segurança nesta mensagem.');
@@ -223,15 +224,18 @@ async function startBot() {
           const lastSent = closedReplyCooldown.get(chatKey) || 0;
           if (Date.now() - lastSent >= CLOSED_REPLY_COOLDOWN_MS) {
             try {
-              await sendHumanizedMessage(socket, jid, closedState.mensagem);
+              const sentMessage = await sendHumanizedMessage(socket, jid, closedState.mensagem, { immediate: true });
               closedReplyCooldown.set(chatKey, Date.now());
-              await registrarMensagemChat({
+              void registrarMensagemChat({
                 phone: chatKey,
                 direction: 'outgoing',
                 senderName: 'Oficina Fechada (Automático)',
                 body: closedState.mensagem,
+                messageKey: sentMessage?.key?.id || null,
+                insertOnly: true,
               });
-              logInfo('Horário', `Oficina fechada: mensagem automática enviada para ${chatKey}`);
+              logInfo('Horário', `Mensagem automática enviada em ${Math.round(performance.now() - inboundStartedAt)}ms (${chatKey}).`);
+              logLatency('Resposta automática / oficina fechada', performance.now() - inboundStartedAt);
               return;
             } catch (error) {
               logError('Horário', `Falha ao enviar a mensagem de oficina fechada: ${error?.message || error}`);
@@ -243,18 +247,14 @@ async function startBot() {
           }
         }
 
-        const aiOn = await isAiEnabled();
-        if (!aiOn) {
-          logInfo('IA', 'Mensagem recebida, mas a IA está pausada nas configurações.');
-          return;
-        }
-
         await processarMensagemComIA({
           socket,
           message,
           jid,
           telefone,
           nomeCliente: message.pushName || '',
+          botConfig: closedState.botConfig,
+          messageLoggedBeforeAi: true,
         });
       },
       async (socket, update) => {

@@ -36,36 +36,49 @@ function phoneForOutbox(raw) {
   return digits.length <= 11 && !digits.startsWith('55') ? `55${digits}` : digits;
 }
 
-async function enqueueOnce({ key, phone, message, kind, relatedId }) {
-  const cleanPhone = phoneForOutbox(phone);
-  if (!cleanPhone || !message) return false;
-  const { data, error } = await supabase.from('whatsapp_outbox').upsert({
-    phone: cleanPhone,
-    message,
-    kind,
-    related_id: relatedId,
-    dedupe_key: key,
-    status: 'pending',
-  }, { onConflict: 'dedupe_key', ignoreDuplicates: true }).select('id');
+async function forEachPage(makeQuery, processPage) {
+  const pageSize = 200;
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await makeQuery(offset, offset + pageSize - 1);
+    if (error) throw error;
+    const rows = data || [];
+    await processPage(rows);
+    if (rows.length < pageSize) return;
+  }
+}
+
+async function enqueueManyOnce(entries) {
+  const rows = entries.flatMap(({ key, phone, message, kind, relatedId }) => {
+    const cleanPhone = phoneForOutbox(phone);
+    return cleanPhone && message
+      ? [{ phone: cleanPhone, message, kind, related_id: relatedId, dedupe_key: key, status: 'pending' }]
+      : [];
+  });
+  if (!rows.length) return new Set();
+
+  const { data, error } = await supabase.from('whatsapp_outbox').upsert(rows, {
+    onConflict: 'dedupe_key',
+    ignoreDuplicates: true,
+  }).select('dedupe_key');
   if (error) throw error;
-  return Boolean(data?.length);
+  return new Set((data || []).map((row) => String(row.dedupe_key || '')).filter(Boolean));
 }
 
 async function processAppointments(settings, now) {
   if (!settings.appointment_reminders_enabled) return;
   const leadMs = Number(settings.appointment_reminder_minutes || 1440) * 60_000;
   const dueLimit = new Date(now.getTime() + leadMs).toISOString();
-  const { data, error } = await supabase.from('appointments')
+  await forEachPage((from, to) => supabase.from('appointments')
     .select('id,title,service_type,customer_name,contact_phone,vehicle_plate,starts_at,status')
     .in('status', ['novo', 'em_andamento', 'aguardando', 'scheduled'])
     .not('contact_phone', 'is', null)
     .gte('starts_at', now.toISOString())
     .lte('starts_at', dueLimit)
     .order('starts_at', { ascending: true })
-    .limit(200);
-  if (error) throw error;
-
-  for (const appointment of data || []) {
+    .order('id', { ascending: true })
+    .range(from, to), async (data) => {
+    const entries = [];
+    for (const appointment of data) {
     const start = new Date(appointment.starts_at);
     if (start.getTime() - leadMs > now.getTime()) continue;
     const message = applyTemplate(settings.appointment_reminder_message, {
@@ -77,29 +90,33 @@ async function processAppointments(settings, now) {
       placa: appointment.vehicle_plate || '',
       link: '',
     });
-    if (await enqueueOnce({
+    entries.push({
       key: `appointment_reminder:${appointment.id}`,
       phone: appointment.contact_phone,
       message,
       kind: 'reminder_appointment',
       relatedId: appointment.id,
-    })) logReminder(appointment.customer_name, 'agendamento', appointment.title, formatTime(appointment.starts_at));
-  }
+      log: [appointment.customer_name, 'agendamento', appointment.title, formatTime(appointment.starts_at)],
+    });
+    }
+    const inserted = await enqueueManyOnce(entries);
+    for (const entry of entries) if (inserted.has(entry.key)) logReminder(...entry.log);
+  });
 }
 
 async function processQuoteFollowups(settings, now) {
   if (!settings.quote_followups_enabled) return;
   const dueBefore = new Date(now.getTime() - Number(settings.quote_followup_hours || 24) * 3_600_000).toISOString();
-  const { data, error } = await supabase.from('quotes')
+  await forEachPage((from, to) => supabase.from('quotes')
     .select('id,reference,customer_name,phone,vehicle_plate,total,details,created_at,status')
     .eq('status', 'aguardando')
     .not('phone', 'is', null)
     .lte('created_at', dueBefore)
     .order('created_at', { ascending: true })
-    .limit(200);
-  if (error) throw error;
-
-  for (const quote of data || []) {
+    .order('id', { ascending: true })
+    .range(from, to), async (data) => {
+    const entries = [];
+    for (const quote of data) {
     const approval = String(quote.details?.aprovacao || 'pendente').toLowerCase();
     if (['aprovado', 'recusado', 'cancelado'].includes(approval)) continue;
     const token = String(quote.details?.public_token || '').trim();
@@ -115,29 +132,33 @@ async function processQuoteFollowups(settings, now) {
       data: formatDate(quote.created_at),
       link,
     });
-    if (await enqueueOnce({
+    entries.push({
       key: `quote_followup:${quote.id}`,
       phone: quote.phone,
       message,
       kind: 'reminder_quote',
       relatedId: quote.id,
-    })) logReminder(quote.customer_name, 'orçamento pendente', quote.reference, '');
-  }
+      log: [quote.customer_name, 'orçamento pendente', quote.reference, ''],
+    });
+    }
+    const inserted = await enqueueManyOnce(entries);
+    for (const entry of entries) if (inserted.has(entry.key)) logReminder(...entry.log);
+  });
 }
 
 async function processServiceFollowups(settings, now) {
   if (!settings.service_followups_enabled) return;
   const dueBefore = new Date(now.getTime() - Number(settings.service_followup_days || 90) * 86_400_000).toISOString();
-  const { data, error } = await supabase.from('work_orders')
+  await forEachPage((from, to) => supabase.from('work_orders')
     .select('id,reference,customer_name,phone,vehicle_plate,updated_at,status')
     .eq('status', 'concluido')
     .not('phone', 'is', null)
     .lte('updated_at', dueBefore)
     .order('updated_at', { ascending: true })
-    .limit(200);
-  if (error) throw error;
-
-  for (const order of data || []) {
+    .order('id', { ascending: true })
+    .range(from, to), async (data) => {
+    const entries = [];
+    for (const order of data) {
     const message = applyTemplate(settings.service_followup_message, {
       nome: order.customer_name || 'cliente',
       oficina: config.workshopName,
@@ -146,14 +167,18 @@ async function processServiceFollowups(settings, now) {
       data: formatDate(order.updated_at),
       link: '',
     });
-    if (await enqueueOnce({
+    entries.push({
       key: `service_followup:${order.id}`,
       phone: order.phone,
       message,
       kind: 'reminder_service',
       relatedId: order.id,
-    })) logReminder(order.customer_name, 'revisão', order.reference, '');
-  }
+      log: [order.customer_name, 'revisão', order.reference, ''],
+    });
+    }
+    const inserted = await enqueueManyOnce(entries);
+    for (const entry of entries) if (inserted.has(entry.key)) logReminder(...entry.log);
+  });
 }
 
 export async function processarLembretes() {
@@ -175,9 +200,13 @@ export async function processarLembretes() {
     if (!active) return;
 
     const now = new Date();
-    await processAppointments(settings, now);
-    await processQuoteFollowups(settings, now);
-    await processServiceFollowups(settings, now);
+    const results = await Promise.allSettled([
+      processAppointments(settings, now),
+      processQuoteFollowups(settings, now),
+      processServiceFollowups(settings, now),
+    ]);
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure?.status === 'rejected') throw failure.reason;
   } catch (error) {
     updateStatus('reminders', 'Erro de configuração');
     logError('Lembretes', error instanceof Error ? error.message : String(error));

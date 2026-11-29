@@ -5,6 +5,55 @@ import { ArrowLeft, ArrowRight, History } from "lucide-react";
 
 const RELEASES = [
   {
+    date: "2026-11-29",
+    dateLabel: "29 nov. 2026",
+    category: "Bot WhatsApp",
+    title: "Gere e leia o QR Code pelo próprio painel",
+    text: "Na área Bot, clique em “Gerar QR Code”. O código aparece no painel para você vincular o WhatsApp pelo celular, sem precisar de ajuda externa. A tela também mostra quando o bot está conectando, aguardando o QR ou conectado.",
+  },
+  {
+    date: "2026-11-29",
+    dateLabel: "29 nov. 2026",
+    category: "Bot WhatsApp e IA",
+    title: "Respostas mais rápidas e tempos visíveis",
+    text: "Saudações simples recebem resposta direta. O terminal agora mostra a duração da fila, das chamadas ao provedor de IA, das ferramentas e do envio pelo WhatsApp, ajudando a localizar esperas no atendimento.",
+  },
+  {
+    date: "2026-11-29",
+    dateLabel: "29 nov. 2026",
+    category: "Chat WhatsApp",
+    title: "Conversas atualizadas com menos espera",
+    text: "O painel busca mensagens e mudanças de atendimento desde a última sincronização e atualiza as contagens de não lidas. Se a conversa mudar demais para uma atualização incremental, ele recarrega a lista completa para manter os dados corretos.",
+  },
+  {
+    date: "2026-11-29",
+    dateLabel: "29 nov. 2026",
+    category: "Painel e relatórios",
+    title: "Listas e indicadores sem corte de registros",
+    text: "Listas, seletores e relatórios carregam os registros em páginas sucessivas. O indicador “A Receber” considera todas as contas, vendas e ordens em aberto, e o faturamento do painel acompanha até 12 meses.",
+  },
+  {
+    date: "2026-11-29",
+    dateLabel: "29 nov. 2026",
+    category: "Bot WhatsApp",
+    title: "Fila de mensagens e lembretes mais resiliente",
+    text: "Envios interrompidos podem voltar à fila após uma falha do processador. Os lembretes percorrem lotes sucessivos, sem parar nos primeiros 200 registros, e continuam protegidos contra duplicação.",
+  },
+  {
+    date: "2026-11-29",
+    dateLabel: "29 nov. 2026",
+    category: "Painel e bot",
+    title: "Falhas de sincronização mais fáceis de identificar",
+    text: "Erros ao registrar mensagens, status do bot e controles de conversa aparecem no terminal. Assim fica mais simples perceber quando o atendimento do WhatsApp não conseguiu atualizar o painel.",
+  },
+  {
+    date: "2026-11-29",
+    dateLabel: "29 nov. 2026",
+    category: "Galeria do site",
+    title: "Envios em lote atualizam a galeria ao terminar",
+    text: "Ao adicionar vários arquivos, a lista da galeria é atualizada depois que o lote termina, reduzindo recargas repetidas durante o envio.",
+  },
+  {
     date: "2026-11-28",
     dateLabel: "28 nov. 2026",
     category: "WhatsApp",
@@ -15,8 +64,8 @@ const RELEASES = [
     date: "2026-11-28",
     dateLabel: "28 nov. 2026",
     category: "Bot WhatsApp",
-    title: "QR Code sob seu controle",
-    text: "O bot pode ser ligado ou desligado pelo painel sem desconectar a conta. O QR Code só é solicitado quando você escolhe Gerar QR Code; se o processo cair, ele tenta se recuperar automaticamente.",
+    title: "Sessão preservada ao reiniciar",
+    text: "Ligar, desligar ou reiniciar o bot mantém a conta vinculada. Se a sessão precisar de conexão novamente, o painel mostra o estado e oferece a opção de reconectar.",
   },
   {
     date: "2026-11-28",
@@ -258,12 +307,12 @@ export function UpdatesView() {
         <div>
           <h1>Novidades</h1>
         </div>
-        <span className="admin-updates-date">Atualizado até 28 de novembro de 2026</span>
+        <span className="admin-updates-date">Atualizado até 29 de novembro de 2026</span>
       </header>
 
       <section className="admin-updates-intro" aria-label="Resumo desta atualização">
         <span className="admin-updates-icon" aria-hidden="true"><History size={18} /></span>
-        <p>Esta atualização melhora o controle das ordens, do estoque, dos clientes e do atendimento pelo WhatsApp.</p>
+        <p>Veja as melhorias recentes no atendimento pelo WhatsApp, no QR Code, na sincronização do chat e nos relatórios do painel.</p>
       </section>
 
       <section className="admin-updates-grid" aria-label={`Notas de atualização, página ${page + 1} de ${pageCount}`}>

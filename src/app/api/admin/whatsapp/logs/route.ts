@@ -12,7 +12,7 @@ export async function GET(request: NextRequest) {
   const supabase = getServiceSupabase();
   const { data, error } = await supabase
     .from("whatsapp_logs")
-    .select("*")
+    .select("id,level,tag,message,created_at")
     .order("created_at", { ascending: false })
     .limit(120);
 

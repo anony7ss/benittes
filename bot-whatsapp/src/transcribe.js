@@ -1,8 +1,9 @@
-import { downloadMediaMessage, normalizeMessageContent } from '@whiskeysockets/baileys';
+import { normalizeMessageContent } from '@whiskeysockets/baileys';
 import config from './config.js';
-import { logInfo, logWarn, logError } from './terminal.js';
-import { isSupportedMediaBuffer, readAsyncIterableWithLimit, readResponseBodyWithLimit, sanitizeUntrustedText } from './security-utils.js';
+import { logInfo, logLatency, logWarn, logError } from './terminal.js';
+import { isSupportedMediaBuffer, readResponseBodyWithLimit, sanitizeUntrustedText } from './security-utils.js';
 import { createCircuitBreaker, isTransientExternalError } from './circuit-breaker.js';
+import { downloadMediaBuffer } from './media-cache.js';
 
 const MAX_AUDIO_BYTES = 15 * 1024 * 1024;
 const TRANSCRIPTION_TIMEOUT_MS = 15_000;
@@ -75,13 +76,7 @@ export async function transcreverAudio(msg, sock) {
 
   try {
     // Baixa o buffer do áudio via Baileys
-    const stream = await downloadMediaMessage(
-      msg,
-      'stream',
-      {},
-      { reuploadRequest: sock?.updateMediaMessage }
-    );
-    const buffer = await readAsyncIterableWithLimit(stream, MAX_AUDIO_BYTES);
+    const buffer = await downloadMediaBuffer(msg, sock, MAX_AUDIO_BYTES);
 
     if (!buffer || buffer.length === 0) {
       logWarn('Áudio', 'Buffer de áudio vazio retornado pelo WhatsApp.');
@@ -123,22 +118,28 @@ export async function transcreverAudio(msg, sock) {
     formData.append('language', 'pt');
     formData.append('response_format', 'json');
 
-    const response = await groqCircuit.execute(async () => {
-      const result = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${apiKey}`,
-        },
-        body: formData,
-        signal: AbortSignal.timeout(TRANSCRIPTION_TIMEOUT_MS),
+    const providerStartedAt = performance.now();
+    let response;
+    try {
+      response = await groqCircuit.execute(async () => {
+        const result = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${apiKey}`,
+          },
+          body: formData,
+          signal: AbortSignal.timeout(TRANSCRIPTION_TIMEOUT_MS),
+        });
+        if (!result.ok) {
+          const error = new Error(`Groq transcription HTTP ${result.status}`);
+          error.status = result.status;
+          throw error;
+        }
+        return result;
       });
-      if (!result.ok) {
-        const error = new Error(`Groq transcription HTTP ${result.status}`);
-        error.status = result.status;
-        throw error;
-      }
-      return result;
-    });
+    } finally {
+      logLatency('Provedor de transcrição Groq', performance.now() - providerStartedAt, config.groqWhisperModel || 'whisper-large-v3-turbo');
+    }
 
     const data = JSON.parse((await readResponseBodyWithLimit(response, 64 * 1024)).toString('utf8'));
     const textoTranscrevido = sanitizeUntrustedText(String(data?.text || ''), 6000).trim();

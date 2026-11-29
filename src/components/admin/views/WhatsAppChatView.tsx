@@ -69,6 +69,18 @@ type SavedChatSelection = { phone: string; archived: boolean };
 
 const CHAT_SELECTION_STORAGE_KEY = "benittes_whatsapp_chat_last_selection";
 type BotStatus = { status: string; profileName: string | null; phoneConnected: string | null; lastHeartbeat: string | null } | null;
+type ConversationSyncResponse = {
+  conversations?: ChatConversation[];
+  members?: ChatMember[];
+  bot?: BotStatus;
+  incremental?: boolean;
+  cursor?: string;
+  syncCursor?: string;
+  syncMessageIds?: string[];
+  events?: ChatMessage[];
+  controls?: Array<{ phone: string; control: ChatConversation["control"] }>;
+  resetRequired?: boolean;
+};
 
 const PAUSE_OPTIONS = [
   { value: 15, label: "15 minutos" },
@@ -216,6 +228,10 @@ export function WhatsAppChatView({ member }: { member: PanelMember }) {
   const [noteDraft, setNoteDraft] = useState("");
   const [noteSaving, setNoteSaving] = useState(false);
   const listBusy = useRef(false);
+  const syncCursor = useRef<string | null>(null);
+  const seenSyncMessageIds = useRef(new Map<string, number>());
+  const lastFullConversationSyncAt = useRef(0);
+  const conversationsRef = useRef(conversations);
   const selectionRestoreAttempted = useRef(false);
   const messagesBusy = useRef(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -228,17 +244,108 @@ export function WhatsAppChatView({ member }: { member: PanelMember }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const selected = useMemo(() => conversations.find((conversation) => conversation.phone === selectedPhone) ?? null, [conversations, selectedPhone]);
   messagesRef.current = messages;
+  conversationsRef.current = conversations;
 
-  const loadConversations = useCallback(async (silent = false) => {
+  const loadConversations = useCallback(async (silent = false, mode: "full" | "incremental" = "full") => {
     if (listBusy.current) return;
     listBusy.current = true;
     if (!silent) setLoading(true);
     try {
-      const response = await fetch(`/api/admin/chat/conversations?archived=${archivedView ? "1" : "0"}`, { credentials: "same-origin", cache: "no-store" });
-      const result = await parseApiResponse<{ conversations?: ChatConversation[]; members?: ChatMember[]; bot?: BotStatus }>(response);
+      const canIncrement = mode === "incremental" && Boolean(syncCursor.current);
+      const query = new URLSearchParams({ archived: archivedView ? "1" : "0" });
+      if (canIncrement) query.set("after", syncCursor.current!);
+      let response = await fetch(`/api/admin/chat/conversations?${query}`, { credentials: "same-origin", cache: "no-store" });
+      let result = await parseApiResponse<ConversationSyncResponse>(response);
+
+      let needsFullRefresh = !canIncrement || !result.incremental || result.resetRequired === true;
+      if (canIncrement && needsFullRefresh) {
+        query.delete("after");
+        response = await fetch(`/api/admin/chat/conversations?${query}`, { credentials: "same-origin", cache: "no-store" });
+        result = await parseApiResponse<ConversationSyncResponse>(response);
+      }
+      if (!needsFullRefresh) {
+        const current = conversationsRef.current;
+        const currentByPhone = new Map(current.map((conversation) => [conversation.phone, conversation]));
+        const effectiveControls = new Map<string, ChatConversation["control"]>();
+
+        for (const item of result.controls ?? []) {
+          const existing = currentByPhone.get(item.phone);
+          if (!existing) {
+            if (item.control.archived === archivedView) needsFullRefresh = true;
+            continue;
+          }
+          effectiveControls.set(item.phone, item.control);
+        }
+
+        const freshEvents: ChatMessage[] = [];
+        for (const event of result.events ?? []) {
+          if (seenSyncMessageIds.current.has(event.id)) continue;
+          const existing = currentByPhone.get(event.phone);
+          const eventControl = effectiveControls.get(event.phone) ?? existing?.control;
+          if (!existing) {
+            if (eventControl && eventControl.archived !== archivedView) continue;
+            needsFullRefresh = true;
+            break;
+          }
+          if ((eventControl?.archived ?? existing.control.archived) === archivedView) freshEvents.push(event);
+        }
+
+        if (!needsFullRefresh) {
+          if (effectiveControls.size || freshEvents.length) {
+            const now = Date.now();
+            for (const event of freshEvents) seenSyncMessageIds.current.set(event.id, now);
+            while (seenSyncMessageIds.current.size > 5000) {
+              seenSyncMessageIds.current.delete(seenSyncMessageIds.current.keys().next().value!);
+            }
+            const eventsByPhone = new Map<string, ChatMessage[]>();
+            for (const event of freshEvents) {
+              const chatEvents = eventsByPhone.get(event.phone) ?? [];
+              chatEvents.push(event);
+              eventsByPhone.set(event.phone, chatEvents);
+            }
+
+            setConversations((items) => {
+              const next = items.flatMap((conversation) => {
+                const control = effectiveControls.get(conversation.phone);
+                if (control?.archived !== undefined && control.archived !== archivedView) return [];
+                let updated = control ? { ...conversation, control, ...(control.lastReadAt !== conversation.control.lastReadAt ? { unread: 0 } : {}) } : conversation;
+                const chatEvents = eventsByPhone.get(conversation.phone) ?? [];
+                if (chatEvents.length) {
+                  let unread = updated.unread;
+                  let lastMessage = updated.lastMessage;
+                  for (const event of chatEvents) {
+                    const eventTime = new Date(event.createdAt).getTime();
+                    const lastReadTime = updated.control.lastReadAt ? new Date(updated.control.lastReadAt).getTime() : 0;
+                    if (event.direction === "incoming" && eventTime > lastReadTime) unread += 1;
+                    if (eventTime >= new Date(lastMessage.createdAt).getTime()) lastMessage = event;
+                  }
+                  updated = { ...updated, unread, lastMessage };
+                }
+                return [updated];
+              });
+              return next.sort((a, b) => new Date(b.lastMessage.createdAt).getTime() - new Date(a.lastMessage.createdAt).getTime());
+            });
+          }
+          if (result.cursor) syncCursor.current = result.cursor;
+          if (result.bot !== undefined) setBot(result.bot);
+          setError("");
+          return;
+        }
+
+        // Novas conversas precisam da contagem histórica e dos dados de cliente;
+        // recarregamos o snapshot para incorporá-las sem contagens aproximadas.
+        query.delete("after");
+        response = await fetch(`/api/admin/chat/conversations?${query}`, { credentials: "same-origin", cache: "no-store" });
+        result = await parseApiResponse<ConversationSyncResponse>(response);
+      }
+
       setConversations(result.conversations ?? []);
+      conversationsRef.current = result.conversations ?? [];
       setTeam(result.members ?? []);
       setBot(result.bot ?? null);
+      syncCursor.current = result.syncCursor ?? null;
+      seenSyncMessageIds.current = new Map((result.syncMessageIds ?? []).map((id) => [id, Date.now()]));
+      lastFullConversationSyncAt.current = Date.now();
       setError("");
     } catch (reason) {
       if (!silent) setError(reason instanceof Error ? reason.message : "Não foi possível carregar as conversas.");
@@ -295,8 +402,13 @@ export function WhatsAppChatView({ member }: { member: PanelMember }) {
 
   useEffect(() => {
     if (!selectionRestoreReady) return;
+    syncCursor.current = null;
+    seenSyncMessageIds.current.clear();
     void loadConversations();
-    const interval = window.setInterval(() => void loadConversations(true), 4500);
+    const interval = window.setInterval(() => {
+      const fullSyncDue = Date.now() - lastFullConversationSyncAt.current >= 60_000;
+      void loadConversations(true, fullSyncDue ? "full" : "incremental");
+    }, 4500);
     return () => window.clearInterval(interval);
   }, [loadConversations, selectionRestoreReady]);
 
@@ -345,10 +457,9 @@ export function WhatsAppChatView({ member }: { member: PanelMember }) {
     if (!selectedPhone) return;
     const interval = window.setInterval(() => {
       void fetchThread(selectedPhone, "new");
-      void loadConversations(true);
     }, 2600);
     return () => window.clearInterval(interval);
-  }, [selectedPhone, fetchThread, loadConversations]);
+  }, [selectedPhone, fetchThread]);
 
   useEffect(() => {
     if (selected) setNoteDraft(selected.control.note);

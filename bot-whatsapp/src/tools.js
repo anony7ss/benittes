@@ -1,8 +1,8 @@
 import { supabase } from './supabase.js';
 import config from './config.js';
 import { obterVariacoesTelefone, normalizarTelefoneBR } from './phone-utils.js';
-import { pausarIaParaContato } from './web-sync.js';
-import { logAction, logWarn } from './terminal.js';
+import { getBotSessionRuntimeConfig, pausarIaParaContato } from './web-sync.js';
+import { logAction, logLatency, logWarn } from './terminal.js';
 
 const STATUS_LABELS = {
   novo: 'Novo / Recebido',
@@ -14,6 +14,33 @@ const STATUS_LABELS = {
 
 const SERVICE_CACHE_TTL_MS = 60 * 1000;
 let serviceCatalogCache = { expiresAt: 0, data: null, pending: null };
+const WORKSHOP_HOURS_CACHE_TTL_MS = 10 * 1000;
+let workshopHoursCache = { expiresAt: 0, details: null, pending: null };
+
+async function obterConfiguracaoHorarios() {
+  if (workshopHoursCache.details && workshopHoursCache.expiresAt > Date.now()) {
+    return { details: workshopHoursCache.details, error: null };
+  }
+  if (!workshopHoursCache.pending) {
+    workshopHoursCache.pending = supabase
+      .from('workshop_settings')
+      .select('value')
+      .eq('key', 'horarios')
+      .maybeSingle()
+      .then(({ data, error }) => {
+        const details = data?.value?.details;
+        if (!error && Array.isArray(details?.days) && details.days.length > 0) {
+          workshopHoursCache.details = details;
+          workshopHoursCache.expiresAt = Date.now() + WORKSHOP_HOURS_CACHE_TTL_MS;
+        }
+        return { details, error };
+      })
+      .finally(() => {
+        workshopHoursCache.pending = null;
+      });
+  }
+  return workshopHoursCache.pending;
+}
 
 function moneyBR(val) {
   const num = Number(val ?? 0);
@@ -290,8 +317,8 @@ export async function consultarStatusOS({ placa = '' }, context = {}) {
   const cleanPlaca = String(placa || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
 
   const [{ data: osRows, error: osError }, { data: quoteRows, error: quoteError }] = await Promise.all([
-    supabase.from('work_orders').select('*').in('phone', variations).order('created_at', { ascending: false }).limit(1000),
-    supabase.from('quotes').select('*').in('phone', variations).order('created_at', { ascending: false }).limit(1000),
+    supabase.from('work_orders').select('phone,reference,vehicle_plate,total,status,details').in('phone', variations).order('created_at', { ascending: false }).limit(100),
+    supabase.from('quotes').select('phone,reference,vehicle_plate,total,status,details,valid_until').in('phone', variations).order('created_at', { ascending: false }).limit(100),
   ]);
   if (osError || quoteError) {
     logWarn('Orçamento', `Falha ao consultar OS/orçamentos: ${osError?.message || quoteError?.message || 'erro desconhecido'}`);
@@ -487,8 +514,12 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
 
   // 1. Procura OS pendente de aprovação primeiro
   const [{ data: osRows, error: osError }, { data: quoteRows, error: quoteError }] = await Promise.all([
-    supabase.from('work_orders').select('*').in('phone', variations).order('created_at', { ascending: false }).limit(1000),
-    supabase.from('quotes').select('*').in('phone', variations).order('created_at', { ascending: false }).limit(1000),
+    supabase.from('work_orders')
+      .select('id,phone,reference,vehicle_plate,total,status,details,customer_name,client_id,vehicle_id,created_by,notes')
+      .in('phone', variations).order('created_at', { ascending: false }).limit(100),
+    supabase.from('quotes')
+      .select('id,phone,reference,vehicle_plate,total,status,details,customer_name,valid_until,client_id,vehicle_id,created_by,notes')
+      .in('phone', variations).order('created_at', { ascending: false }).limit(100),
   ]);
   if (osError) {
     logWarn('Orçamento', `Falha ao consultar aprovações de OS: ${osError.message}`);
@@ -697,17 +728,12 @@ function minutosDoDia(value) {
 
 async function obterExpediente(data) {
   if (!dataISOValida(data)) return { ok: false, erro: 'Data inválida.' };
-  const { data: horRow, error } = await supabase
-    .from('workshop_settings')
-    .select('value')
-    .eq('key', 'horarios')
-    .maybeSingle();
-  if (error || !Array.isArray(horRow?.value?.details?.days)) {
+  const { details: hor, error } = await obterConfiguracaoHorarios();
+  if (error || !Array.isArray(hor?.days)) {
     logWarn('Horário', `Configuração de expediente indisponível: ${error?.message || 'dias não cadastrados'}`);
     return { ok: false, indisponivel: true, erro: 'Não consegui confirmar o expediente da oficina agora.' };
   }
 
-  const hor = horRow.value.details;
   const dayKey = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sab'][new Date(`${data}T00:00:00.000Z`).getUTCDay()];
   const dayCfg = hor.days.find((day) => day.key === dayKey);
   if (!dayCfg) return { ok: false, indisponivel: true, erro: 'O expediente desse dia não está configurado.' };
@@ -869,23 +895,18 @@ export async function agendarVisita({ nome, servico, data, hora = '09:00', placa
 
 export async function verificarOficinaFechadaAgora() {
   try {
-    const [{ data: horRow, error: horError }, { data: botCfg, error: configError }] = await Promise.all([
-      supabase.from('workshop_settings').select('value').eq('key', 'horarios').maybeSingle(),
-      supabase
-        .from('whatsapp_bot_session')
-        .select('automations_enabled,closed_auto_reply_enabled,closed_auto_reply_message')
-        .eq('id', 'default')
-        .maybeSingle(),
+    const [{ details: hor, error: horError }, botCfg] = await Promise.all([
+      obterConfiguracaoHorarios(),
+      getBotSessionRuntimeConfig(),
     ]);
 
-    if (horError || configError) {
-      const reason = horError?.message || configError?.message || 'erro desconhecido';
+    if (horError || !botCfg) {
+      const reason = horError?.message || 'configuração do bot indisponível';
       logWarn('Horário', `Não foi possível verificar o horário de funcionamento: ${reason}`);
       return { fechada: false, indisponivel: true };
     }
 
-    const hor = horRow?.value?.details || {};
-    if (!Array.isArray(hor.days) || hor.days.length === 0) {
+    if (!Array.isArray(hor?.days) || hor.days.length === 0) {
       logWarn('Horário', 'Nenhum expediente semanal está configurado; mensagens ficam bloqueadas até validar o horário.');
       return { fechada: false, indisponivel: true };
     }
@@ -955,6 +976,7 @@ export async function verificarOficinaFechadaAgora() {
     return {
       fechada: isClosed,
       responder: botCfg?.closed_auto_reply_enabled !== false,
+      botConfig: botCfg,
       mensagem:
         botCfg?.closed_auto_reply_message ||
         'Olá! 👋 No momento a *Benittes Oficina Mecânica* está fechada. Assim que retomarmos o atendimento, responderemos sua mensagem!',
@@ -1094,22 +1116,27 @@ export const ferramentasSchema = [
 ];
 
 export async function executarFerramenta(nome, args = {}, context = {}) {
-  switch (nome) {
-    case 'listarServicos':
-      return listarServicos(args);
-    case 'consultarEstabelecimento':
-      return consultarEstabelecimento();
-    case 'consultarStatusOS':
-      return consultarStatusOS(args, context);
-    case 'responderOrcamento':
-      return responderOrcamento(args, context);
-    case 'consultarHorarios':
-      return consultarHorarios(args);
-    case 'agendarVisita':
-      return agendarVisita(args, context);
-    case 'chamarAtendente':
-      return chamarAtendente(args, context);
-    default:
-      return { ok: false, erro: `Ferramenta desconhecida: ${nome}` };
+  const startedAt = performance.now();
+  try {
+    switch (nome) {
+      case 'listarServicos':
+        return await listarServicos(args);
+      case 'consultarEstabelecimento':
+        return await consultarEstabelecimento();
+      case 'consultarStatusOS':
+        return await consultarStatusOS(args, context);
+      case 'responderOrcamento':
+        return await responderOrcamento(args, context);
+      case 'consultarHorarios':
+        return await consultarHorarios(args);
+      case 'agendarVisita':
+        return await agendarVisita(args, context);
+      case 'chamarAtendente':
+        return await chamarAtendente(args, context);
+      default:
+        return { ok: false, erro: `Ferramenta desconhecida: ${nome}` };
+    }
+  } finally {
+    logLatency(`Ferramenta ${nome || 'desconhecida'} (total)`, performance.now() - startedAt);
   }
 }
