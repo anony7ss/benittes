@@ -524,7 +524,7 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
             : result?.erro === 'Este orçamento ainda não tem todos os preços definidos. A oficina precisa atualizar o valor antes da aprovação.'
               ? 'A oficina ainda está atualizando os valores desse orçamento. Assim que estiver pronto, você poderá aprovar por aqui.'
               : 'Não consegui confirmar essa resposta. Confira se o orçamento ainda está aguardando aprovação ou chame a oficina por aqui.';
-      const sentReply = await sendHumanizedMessage(socket, jid, reply, { immediate: true });
+      const sentReply = await sendHumanizedMessage(socket, jid, reply, { immediate: true, linkPreview: false });
       if (result?.ok) {
         void reactToMessage(socket, message.key, approvalDecision === 'aprovado' ? '✅' : '❌').catch(() => {});
       }

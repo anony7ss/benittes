@@ -3,6 +3,8 @@ import { createClient } from "@supabase/supabase-js";
 import { clientAddress, enforceRateLimits, invalidOriginResponse, isSameOriginRequest, readBoundedJson, rateLimitedResponse } from "../../../../../lib/security/http";
 import { ensureWorkOrderForApprovedQuote, markQuoteWorkOrderGenerated } from "../../../../../lib/quoteWorkOrderAutomation";
 
+const PUBLIC_QUOTE_SELECT = "id,reference,customer_name,phone,vehicle_plate,client_id,vehicle_id,created_by,total,notes,status,valid_until,details,created_at,updated_at" as const;
+
 function getAdminClient() {
   const url = (
     process.env.NEXT_PUBLIC_SUPABASE_URL ||
@@ -70,12 +72,7 @@ function totalAfterQuoteDiscount(subtotal: number, fullSubtotal: number, details
 }
 
 async function buildPublicPayload(supabase: ReturnType<typeof getAdminClient>, token: string) {
-  const tokenField = /^[a-f0-9]{64}$/i.test(token) ? "public_token" : "public_short_token";
-  const { data: quote, error: quoteErr } = await supabase
-    .from("quotes")
-    .select("id,reference,customer_name,phone,vehicle_plate,client_id,vehicle_id,created_by,total,notes,status,valid_until,details,created_at,updated_at")
-    .contains("details", { [tokenField]: token })
-    .maybeSingle();
+  const { data: quote, error: quoteErr } = await findQuoteByToken(supabase, token);
 
   if (quoteErr) {
     throw new Error(quoteErr.message);
@@ -178,6 +175,21 @@ async function buildPublicPayload(supabase: ReturnType<typeof getAdminClient>, t
   };
 }
 
+async function findQuoteByToken(supabase: ReturnType<typeof getAdminClient>, token: string) {
+  const tokenField = /^[a-f0-9]{64}$/i.test(token) ? "public_token" : "public_short_token";
+  const primary = await supabase
+    .from("quotes")
+    .select(PUBLIC_QUOTE_SELECT)
+    .contains("details", { [tokenField]: token })
+    .maybeSingle();
+  if (primary.data || primary.error || !/^[A-Za-z0-9_-]{22}$/.test(token)) return primary;
+  return supabase
+    .from("quotes")
+    .select(PUBLIC_QUOTE_SELECT)
+    .contains("details", { public_short_tokens: [token] })
+    .maybeSingle();
+}
+
 export async function GET(
   request: NextRequest,
   context: { params: Promise<{ token: string }> },
@@ -185,7 +197,7 @@ export async function GET(
   try {
     const { token } = await context.params;
     const cleanToken = String(token ?? "").trim();
-    if (!/^(?:[a-f0-9]{64}|[A-Za-z0-9_-]{22})$/i.test(cleanToken)) {
+    if (!/^(?:[a-f0-9]{64}|[A-Za-z0-9_-]{10}|[A-Za-z0-9_-]{22})$/i.test(cleanToken)) {
       return NextResponse.json({ error: "Link inválido." }, { status: 400 });
     }
 
@@ -216,7 +228,7 @@ export async function POST(
   try {
     const { token } = await context.params;
     const cleanToken = String(token ?? "").trim();
-    if (!/^(?:[a-f0-9]{64}|[A-Za-z0-9_-]{22})$/i.test(cleanToken)) {
+    if (!/^(?:[a-f0-9]{64}|[A-Za-z0-9_-]{10}|[A-Za-z0-9_-]{22})$/i.test(cleanToken)) {
       return NextResponse.json({ error: "Link inválido." }, { status: 400 });
     }
 
@@ -250,11 +262,7 @@ export async function POST(
     }
     const supabase = getAdminClient();
 
-    const { data: quote, error: quoteErr } = await supabase
-      .from("quotes")
-      .select("id,reference,total,status,valid_until,details,updated_at,notes,customer_name,phone,vehicle_plate,client_id,vehicle_id,created_by")
-      .contains("details", { [/^[a-f0-9]{64}$/i.test(cleanToken) ? "public_token" : "public_short_token"]: cleanToken })
-      .maybeSingle();
+    const { data: quote, error: quoteErr } = await findQuoteByToken(supabase, cleanToken);
 
     if (quoteErr) {
       return NextResponse.json({ error: "Não foi possível carregar o orçamento." }, { status: 503 });

@@ -643,11 +643,15 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
     if (isApproved && !hasFinalApprovalPrice(pendingQuote)) {
       return { ok: false, erro: 'Este orçamento ainda não tem todos os preços definidos. A oficina precisa atualizar o valor antes da aprovação.' };
     }
-    const publicShortToken = /^[A-Za-z0-9_-]{22}$/.test(String(pendingQuote.details?.public_short_token || ''))
+    const existingShortToken = String(pendingQuote.details?.public_short_token || '');
+    const publicShortToken = /^[A-Za-z0-9_-]{10}$/.test(existingShortToken)
       ? String(pendingQuote.details.public_short_token)
-      : randomBytes(16).toString('base64url');
+      : randomBytes(7).toString('base64url');
     const nextDetails = {
       ...(pendingQuote.details || {}),
+      ...(/^[A-Za-z0-9_-]{10,22}$/.test(existingShortToken) && existingShortToken !== publicShortToken
+        ? { public_short_tokens: [...new Set([...(Array.isArray(pendingQuote.details?.public_short_tokens) ? pendingQuote.details.public_short_tokens.filter((token) => /^[A-Za-z0-9_-]{10,22}$/.test(String(token))) : []), existingShortToken])].slice(-8) }
+        : {}),
       public_short_token: publicShortToken,
       aprovacao: isApproved ? 'aprovado' : 'recusado',
       ...(isApproved ? { aprovado_em: today } : { recusado_em: today, motivo_recusa: motivo || null }),

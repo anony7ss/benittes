@@ -122,8 +122,10 @@ async function processQuoteFollowups(settings, now) {
     const shortToken = String(quote.details?.public_short_token || '').trim();
     const token = String(quote.details?.public_token || '').trim();
     const siteUrl = String(config.publicSiteUrl || 'https://benittesoficina.com.br').replace(/\/$/, '');
-    const link = /^[A-Za-z0-9_-]{22}$/.test(shortToken)
+    const link = /^[A-Za-z0-9_-]{10}$/.test(shortToken)
       ? `${siteUrl}/f/${shortToken}`
+      : /^[A-Za-z0-9_-]{22}$/.test(shortToken)
+        ? `${siteUrl}/f/${shortToken}`
       : /^[a-f0-9]{64}$/i.test(token)
         ? `${siteUrl}/orcamento/${encodeURIComponent(token)}`
         : '';

@@ -114,7 +114,9 @@ export async function sendHumanizedMessage(sock, jid, text, options = {}) {
     }
 
     // 3. Envia a mensagem imediatamente com quebras reais
-    const sent = await sock.sendMessage(jid, { text: formattedText });
+    const content = { text: formattedText };
+    if (options.linkPreview === false) content.linkPreview = null;
+    const sent = await sock.sendMessage(jid, content);
     logLatency('Envio WhatsApp texto', performance.now() - queuedAt, `fila ${Math.round(sendStartedAt - queuedAt)}ms; rede ${Math.round(performance.now() - sendStartedAt)}ms`);
 
     if (!options.skipChatLog) {

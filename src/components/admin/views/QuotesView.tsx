@@ -365,19 +365,27 @@ export function QuotesView({ session }: { session: { user: { id: string } } }) {
     if (typeof crypto === "undefined" || typeof crypto.getRandomValues !== "function") {
       throw new Error("Este navegador não oferece geração segura de links.");
     }
-    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    const bytes = crypto.getRandomValues(new Uint8Array(7));
     const binary = Array.from(bytes, (byte) => String.fromCharCode(byte)).join("");
     return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
   }
 
   async function ensurePublicShortToken(row: PanelRecord): Promise<string> {
     const existing = String(detail(row, "public_short_token") ?? "").trim();
-    if (/^[A-Za-z0-9_-]{22}$/.test(existing)) return existing;
+    if (/^[A-Za-z0-9_-]{10}$/.test(existing)) return existing;
     const token = generateShortPublicToken();
     const existingDetails =
       row.details && typeof row.details === "object" ? row.details : {};
+    const legacyTokens = Array.isArray(existingDetails.public_short_tokens)
+      ? existingDetails.public_short_tokens.filter((value): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{10,22}$/.test(value))
+      : [];
+    if (/^[A-Za-z0-9_-]{10,22}$/.test(existing)) legacyTokens.push(existing);
     await patchRecord(row.id, {
-      details: { ...existingDetails, public_short_token: token },
+      details: {
+        ...existingDetails,
+        public_short_token: token,
+        ...(legacyTokens.length ? { public_short_tokens: [...new Set(legacyTokens)].slice(-8) } : {}),
+      },
     });
     return token;
   }
@@ -599,6 +607,13 @@ export function QuotesView({ session }: { session: { user: { id: string } } }) {
     try {
       const existingDetails =
         editing?.details && typeof editing.details === "object" ? editing.details : {};
+      const currentShortToken = String(existingDetails.public_short_token || "");
+      const legacyShortTokens = Array.isArray(existingDetails.public_short_tokens)
+        ? existingDetails.public_short_tokens.filter((value): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{10,22}$/.test(value))
+        : [];
+      if (/^[A-Za-z0-9_-]{10,22}$/.test(currentShortToken) && !/^[A-Za-z0-9_-]{10}$/.test(currentShortToken)) {
+        legacyShortTokens.push(currentShortToken);
+      }
       await ensureClientAndVehicle({
         userId: session.user.id,
         clients,
@@ -622,7 +637,8 @@ export function QuotesView({ session }: { session: { user: { id: string } } }) {
           validade: form.validade || null,
           items: form.items.filter((it) => it.name.trim() !== ""),
           public_token: String(existingDetails.public_token || generatePublicToken()),
-          public_short_token: String(existingDetails.public_short_token || generateShortPublicToken()),
+          public_short_token: /^[A-Za-z0-9_-]{10}$/.test(currentShortToken) ? currentShortToken : generateShortPublicToken(),
+          ...(legacyShortTokens.length ? { public_short_tokens: [...new Set(legacyShortTokens)].slice(-8) } : {}),
           service_id: form.service_id || null,
           pricing_mode: form.pricing_mode || null,
           pricing_rule_id: form.pricing_rule_id || null,

@@ -844,16 +844,24 @@ export async function POST(
               : configuredTemplate;
             const publicBaseUrl = String(process.env.PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_SITE_URL || request.nextUrl.origin).replace(/\/$/, "");
             let publicShortToken = String(created.details?.public_short_token || "");
-            if (approvalMode === "link" && resource === "quotes" && !/^[A-Za-z0-9_-]{22}$/.test(publicShortToken)) {
-              publicShortToken = randomBytes(16).toString("base64url");
-              const details = { ...(created.details || {}), public_short_token: publicShortToken };
+            if (approvalMode === "link" && resource === "quotes" && !/^[A-Za-z0-9_-]{10}$/.test(publicShortToken)) {
+              const previousTokens = Array.isArray(created.details?.public_short_tokens)
+                ? created.details.public_short_tokens.filter((token: unknown) => typeof token === "string" && /^[A-Za-z0-9_-]{10,22}$/.test(token))
+                : [];
+              if (/^[A-Za-z0-9_-]{10,22}$/.test(publicShortToken)) previousTokens.push(publicShortToken);
+              publicShortToken = randomBytes(7).toString("base64url");
+              const details = {
+                ...(created.details || {}),
+                public_short_token: publicShortToken,
+                ...(previousTokens.length ? { public_short_tokens: [...new Set(previousTokens)].slice(-8) } : {}),
+              };
               const { error: shortTokenError } = await service
                 .from("quotes")
                 .update({ details })
                 .eq("id", created.id);
               if (shortTokenError) throw shortTokenError;
             }
-            const quoteLink = approvalMode === "link" && resource === "quotes" && /^[A-Za-z0-9_-]{22}$/.test(publicShortToken)
+            const quoteLink = approvalMode === "link" && resource === "quotes" && /^[A-Za-z0-9_-]{10}$/.test(publicShortToken)
               ? `${publicBaseUrl}/f/${publicShortToken}`
               : "";
             let msg = applyMessageTemplate(template, {
