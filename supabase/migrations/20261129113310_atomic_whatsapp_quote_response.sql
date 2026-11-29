@@ -7,7 +7,7 @@ create or replace function public.process_whatsapp_quote_response(
 )
 returns jsonb
 language plpgsql
-security definer
+security invoker
 set search_path = ''
 as $$
 declare
@@ -16,9 +16,6 @@ declare
   v_create_order boolean := false;
   v_already_processed boolean := false;
 begin
-  if coalesce(auth.role(), '') <> 'service_role' then
-    raise exception 'service role required' using errcode = '42501';
-  end if;
   if p_decision not in ('aprovado', 'recusado') then
     raise exception 'invalid quote decision' using errcode = '22023';
   end if;
