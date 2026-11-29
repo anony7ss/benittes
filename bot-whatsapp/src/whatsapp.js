@@ -43,6 +43,9 @@ let activeSaveCreds = null;
 let credentialSaveChain = Promise.resolve();
 let preKeyInterval = null;
 let reconnectTimer = null;
+let socketInitializationPromise = null;
+let socketInitializationGeneration = 0;
+let socketLifecycleGeneration = 0;
 
 // Armazena as mensagens recentes (enviadas e recebidas) para responder a pedidos de retransmissão/retry do WhatsApp
 // Isso impede o erro "Aguardando mensagem. Essa ação pode levar alguns instantes. Saiba mais"
@@ -226,7 +229,28 @@ function agendarReconexao(sock, onMessageReceived, onConnectionUpdate, delay, op
  * @param {Function} [onConnectionUpdate] Callback executado em mudanças de conexão: (sock, update) => void
  * @returns {Promise<{ sock: any }>}
  */
-export async function initWhatsApp(onMessageReceived, onConnectionUpdate, { allowQr = false } = {}) {
+export async function initWhatsApp(onMessageReceived, onConnectionUpdate, options = {}) {
+  const generation = socketLifecycleGeneration;
+  if (socketInitializationPromise) {
+    if (socketInitializationGeneration === generation) return socketInitializationPromise;
+    await socketInitializationPromise.catch(() => {});
+    if (generation !== socketLifecycleGeneration) return { sock: null, cancelled: true };
+  }
+
+  const promise = createWhatsAppSocket(onMessageReceived, onConnectionUpdate, options, generation);
+  socketInitializationPromise = promise;
+  socketInitializationGeneration = generation;
+  try {
+    return await promise;
+  } finally {
+    if (socketInitializationPromise === promise) {
+      socketInitializationPromise = null;
+      socketInitializationGeneration = 0;
+    }
+  }
+}
+
+async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { allowQr = false } = {}, generation) {
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
@@ -259,6 +283,8 @@ export async function initWhatsApp(onMessageReceived, onConnectionUpdate, { allo
     logError('WhatsApp', `Não foi possível ler as credenciais; arquivos preservados: ${errAuth?.message || errAuth}`);
     throw errAuth;
   }
+
+  if (generation !== socketLifecycleGeneration) return { sock: null, cancelled: true };
 
   const persistCredentials = () => {
     // Serialize writes and let shutdown wait for any in-flight credential update.
@@ -298,6 +324,8 @@ export async function initWhatsApp(onMessageReceived, onConnectionUpdate, { allo
   } catch {
     // Silencioso - usa fallback padrão do Baileys
   }
+
+  if (generation !== socketLifecycleGeneration) return { sock: null, cancelled: true };
 
   const sock = makeWASocket({
     version,
@@ -422,9 +450,9 @@ export async function initWhatsApp(onMessageReceived, onConnectionUpdate, { allo
       const profileName = me?.name || sock.user?.name || 'Benittes Oficina';
 
       if (phoneRaw) {
-        logSuccess('WhatsApp', `Conectado com sucesso ao número: +${phoneRaw}`);
+        logSuccess('WhatsApp', `Conectado com sucesso ao número: +${phoneRaw} (PID ${process.pid})`);
       } else {
-        logSuccess('WhatsApp', 'Conectado com sucesso!');
+        logSuccess('WhatsApp', `Conectado com sucesso! (PID ${process.pid})`);
       }
 
       // Garante pré-chaves atualizadas no servidor do WhatsApp para evitar "Aguardando mensagem"
@@ -476,7 +504,7 @@ export async function initWhatsApp(onMessageReceived, onConnectionUpdate, { allo
         errorMsg.includes('restart required');
 
       if (isRestartRequired) {
-        logInfo('WhatsApp', 'WhatsApp solicitou reinicialização de stream (restart required). Reconectando mantendo credenciais...');
+        logInfo('WhatsApp', `WhatsApp solicitou reinicialização de stream (código ${statusCode || 'desconhecido'}; PID ${process.pid}). Reconectando mantendo credenciais...`);
         agendarReconexao(sock, onMessageReceived, onConnectionUpdate, 1000, { allowQr });
         return;
       }
@@ -490,7 +518,7 @@ export async function initWhatsApp(onMessageReceived, onConnectionUpdate, { allo
       const isReplaced = statusCode === DisconnectReason?.connectionReplaced || statusCode === 440;
 
       if (isReplaced) {
-        logWarn('WhatsApp', 'Sessão substituída por outra instância ativa (440). Verifique se não há outro bot rodando.');
+        logWarn('WhatsApp', `Sessão substituída por outra instância ativa (440; PID ${process.pid}). Verifique se há outro bot rodando.`);
         publicarStatusBot({ status: 'disconnected', qr_code: null });
         return;
       }
@@ -504,7 +532,7 @@ export async function initWhatsApp(onMessageReceived, onConnectionUpdate, { allo
           status: 'connecting',
           qr_code: null,
         });
-        logWarn('WhatsApp', `Reconectando automaticamente (código: ${statusCode || 'rede'}, tentativa ${consecutiveDisconnectCount})...`);
+        logWarn('WhatsApp', `Conexão encerrada (código: ${statusCode || 'rede'}; PID ${process.pid}). Reconectando automaticamente, tentativa ${consecutiveDisconnectCount}...`);
         const retryDelay = Math.min(2500 * 2 ** Math.min(consecutiveDisconnectCount - 1, 5), 60000);
         agendarReconexao(sock, onMessageReceived, onConnectionUpdate, retryDelay, { allowQr });
       }
@@ -644,6 +672,7 @@ export async function initWhatsApp(onMessageReceived, onConnectionUpdate, { allo
 }
 
 export async function stopWhatsAppSocket() {
+  socketLifecycleGeneration += 1;
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
