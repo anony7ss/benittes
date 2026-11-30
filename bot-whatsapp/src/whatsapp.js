@@ -13,6 +13,7 @@ import baileysPkg, {
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import qrcode from 'qrcode-terminal';
+import { Writable } from 'node:stream';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -38,6 +39,54 @@ import { downloadMediaBuffer } from './media-cache.js';
 import { supabase } from './supabase.js';
 
 const makeWASocket = typeof baileysPkg === 'function' ? baileysPkg : (baileysPkg?.default || baileysPkg);
+const diagnosticChatLabels = new Map();
+let nextDiagnosticChatLabel = 1;
+
+function diagnosticChatRef(jid) {
+  const key = String(jid || '');
+  if (!key) return 'chat-unknown';
+  let label = diagnosticChatLabels.get(key);
+  if (!label) {
+    label = `chat-${nextDiagnosticChatLabel++}`;
+    diagnosticChatLabels.set(key, label);
+    if (diagnosticChatLabels.size > 1000) diagnosticChatLabels.delete(diagnosticChatLabels.keys().next().value);
+  }
+  return label;
+}
+
+function messageRef(id) {
+  return String(id || '').replace(/[^a-z0-9]/gi, '').slice(-8) || 'sem-id';
+}
+
+function outboundKind(content = {}) {
+  if (content.react) return 'reação';
+  if (content.text) return 'texto';
+  if (content.image) return 'imagem';
+  if (content.audio) return 'áudio';
+  if (content.video) return 'vídeo';
+  if (content.document) return 'documento';
+  return 'outro';
+}
+
+const baileysErrorSink = new Writable({
+  write(chunk, _encoding, callback) {
+    try {
+      const entry = JSON.parse(String(chunk));
+      const event = String(entry.msg || 'erro Baileys').replace(/[\r\n]+/g, ' ').slice(0, 100);
+      const error = entry.err || entry.error || {};
+      const reason = String(error.message || '').replace(/[\r\n]+/g, ' ').slice(0, 140);
+      const trace = String(error.stack || '').split(/\r?\n/).slice(1, 3).join(' <- ').replace(/[\r\n]+/g, ' ').slice(0, 180);
+      const key = entry.key || entry.node?.key || null;
+      const ref = messageRef(key?.id || entry.node?.attrs?.id);
+      const chat = diagnosticChatRef(key?.remoteJid || key?.participant || '');
+      logWarn('Baileys', `${event}${reason ? `: ${reason}` : ''} (${chat}; msg ${ref}${trace ? `; origem ${trace}` : ''}).`);
+    } catch {
+      logWarn('Baileys', 'O Baileys registrou um erro; detalhe estruturado indisponível.');
+    }
+    callback();
+  },
+});
+const baileysLogger = pino({ level: 'warn' }, baileysErrorSink);
 
 let activeSocket = null;
 let activeSaveCreds = null;
@@ -316,11 +365,11 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
 
   const sock = makeWASocket({
     version,
-    logger: pino({ level: 'silent' }),
+    logger: baileysLogger,
     printQRInTerminal: false,
     auth: {
       creds: state.creds,
-      keys: makeCacheableSignalKeyStore(state.keys, pino({ level: 'silent' })),
+      keys: makeCacheableSignalKeyStore(state.keys, baileysLogger.child({ component: 'signal-keys' })),
     },
     browser: Browsers.ubuntu('Chrome'),
     generateHighQualityLinkPreview: false,
@@ -372,10 +421,18 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
   // Intercepta sock.sendMessage para registrar mensagens enviadas no messageStore
   const originalSendMessage = sock.sendMessage.bind(sock);
   sock.sendMessage = async (...args) => {
-    const sent = await originalSendMessage(...args);
+    const kind = outboundKind(args[1]);
+    let sent;
+    try {
+      sent = await originalSendMessage(...args);
+    } catch (error) {
+      logError('WhatsApp / envio', `Falha ao enviar ${kind} (${diagnosticChatRef(args[0])}): ${error?.message || error}`);
+      throw error;
+    }
     if (sent?.key?.id && sent?.message) {
       saveToMessageStore(sent.key.id, sent.message, args[0]);
     }
+    logInfo('WhatsApp / envio', `${kind} enviado (${diagnosticChatRef(args[0])}; msg ${messageRef(sent?.key?.id)}).`);
     return sent;
   };
 
@@ -555,9 +612,10 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
           : stubReason.includes('key')
             ? 'chave ausente'
             : 'falha Signal';
-        const messageRef = String(msg.key?.id || '').replace(/[^a-z0-9]/gi, '').slice(-8) || 'sem-id';
         const jidType = String(jid || '').endsWith('@lid') ? 'LID' : 'PN';
-        logWarn('WhatsApp', `Falha E2E (${reason}; ${jidType}; ${type || 'sem-tipo'}; ref ${messageRef}); retransmissão automática em andamento.`);
+        const retryKey = msg.key?.id ? `${msg.key.id}:${msg.key.participant || ''}` : '';
+        const retries = retryKey ? Number(msgRetryCounterCache.get(retryKey) || 0) : 0;
+        logWarn('WhatsApp', `Falha E2E ${reason} (${diagnosticChatRef(jid)}; ${jidType}; ${type || 'sem-tipo'}; msg ${messageRef(msg.key?.id)}${retries ? `; tentativa ${retries}` : ''}); retransmissão automática em andamento.`);
         continue;
       }
 
@@ -620,6 +678,7 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
       const chatPersistStartedAt = performance.now();
       await registrarMensagemRecebidaNoChat(sock, msg, jid);
       logLatency('WhatsApp / registro da mensagem', performance.now() - chatPersistStartedAt);
+      logInfo('WhatsApp / diagnóstico', `Entrada descriptografada encaminhada (${diagnosticChatRef(jid)}; ${isLid(jid) ? 'LID' : 'PN'}; ${type || 'sem-tipo'}; msg ${messageRef(msgId)}).`);
 
       // Repassa mensagem filtrada para o callback de negócio
       if (typeof onMessageReceived === 'function') {
