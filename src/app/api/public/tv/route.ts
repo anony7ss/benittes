@@ -32,7 +32,7 @@ function publicBoardRow(row: Record<string, unknown>) {
 export async function GET(request: NextRequest) {
   try {
     if (!(await enforceRateLimits([
-      { scope: "public-tv-ip", subject: clientAddress(request), maxHits: 60, windowSeconds: 300 },
+      { scope: "public-tv-ip", subject: clientAddress(request), maxHits: 180, windowSeconds: 300 },
     ]))) return rateLimitedResponse();
 
     const supabase = getAdminClient();

@@ -3,6 +3,7 @@ import { sendHumanizedMedia, sendHumanizedMessage } from './queue.js';
 import { logAction, logError, logInfo, renderBanner, updateStatus } from './terminal.js';
 import { resolverJidWhatsApp } from './phone-utils.js';
 import { getBotSessionRuntimeConfig, registrarMensagemChat, pausarIaParaContato } from './web-sync.js';
+import { addMessage } from './memory.js';
 
 let isProcessing = false;
 let realtimeSubscription = null;
@@ -155,6 +156,9 @@ export async function processarOutboxPendente() {
           messageKey: sentMessage?.key?.id || null,
           outboxId: item.id,
         });
+        if (!isTwoFactorMessage && messageBody) {
+          addMessage(normalized, 'assistant', messageBody);
+        }
 
         if (!isTwoFactorMessage && item.kind === 'chat_manual') {
           const pauseMinutes = Number.isInteger(Number(item.ai_pause_minutes)) ? Number(item.ai_pause_minutes) : 30;

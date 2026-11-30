@@ -236,9 +236,25 @@ export async function listarServicos(args = {}) {
   const catFilter = normalizeCatalogText(args.categoria);
   const serviceFilter = normalizeCatalogText(args.nome_servico || args.servico);
   const vehicle = { marca: args.marca, modelo: args.modelo, ano: args.ano };
-  const list = (data?.services || [])
+  const allServices = data?.services || [];
+  let filtered = allServices
     .filter((service) => !catFilter || normalizeCatalogText(service.category).includes(catFilter))
-    .filter((service) => !serviceFilter || normalizeCatalogText(service.name).includes(serviceFilter))
+    .filter((service) => !serviceFilter || normalizeCatalogText(service.name).includes(serviceFilter));
+
+  if (filtered.length === 0 && serviceFilter) {
+    const stopWords = new Set(['de', 'do', 'da', 'dos', 'das', 'e', 'com', 'para', 'no', 'na', 'em', 'o', 'a']);
+    const words = serviceFilter.split(/\s+/).filter((w) => w.length >= 2 && !stopWords.has(w));
+    if (words.length > 0) {
+      filtered = allServices
+        .filter((service) => !catFilter || normalizeCatalogText(service.category).includes(catFilter))
+        .filter((service) => {
+          const hay = normalizeCatalogText(`${service.name || ''} ${service.category || ''}`);
+          return words.every((w) => hay.includes(w));
+        });
+    }
+  }
+
+  const list = filtered
     .map((service) => {
       const resolution = resolveBotServicePrice(service, data?.rules || [], vehicle);
       return {
@@ -311,11 +327,12 @@ export async function consultarStatusOS({ placa = '' }, context = {}) {
   const phone = String(context.telefone || '').replace(/\D/g, '');
   const variations = phone ? obterVariacoesTelefone(phone) : [];
   const cleanPlaca = String(placa || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (!variations.length) return { ok: true, ordens_de_servico: [], orcamentos: [], encontrou: false };
+  if (!variations.length) return { ok: true, ordens_de_servico: [], orcamentos: [], agendamentos: [], encontrou: false };
 
-  const [ordersResult, quotesResult] = await Promise.all([
+  const [ordersResult, quotesResult, appointmentsResult] = await Promise.all([
     supabase.from('work_orders').select('phone,reference,vehicle_plate,total,status,details').in('phone', variations).order('created_at', { ascending: false }).limit(100),
     supabase.from('quotes').select('phone,reference,vehicle_plate,total,status,details,valid_until').in('phone', variations).order('created_at', { ascending: false }).limit(100),
+    supabase.from('appointments').select('id,title,service_type,contact_phone,vehicle_plate,starts_at,status').in('contact_phone', variations).neq('status', 'cancelado').order('starts_at', { ascending: true }).limit(50),
   ]);
   if (ordersResult.error || quotesResult.error) {
     const error = ordersResult.error || quotesResult.error;
@@ -327,19 +344,49 @@ export async function consultarStatusOS({ placa = '' }, context = {}) {
     const rowPlate = String(row.vehicle_plate || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
     return phoneMatchesVariations(row.phone, variations) && (!cleanPlaca || rowPlate === cleanPlaca);
   };
+  const baseUrl = String(config.publicSiteUrl || 'https://benittesoficina.com.br').replace(/\/$/, '');
   const ordens = (ordersResult.data || []).filter(matchRow).slice(0, 5).map((row) => ({
     tipo: 'Ordem de Serviço', servico: row.reference, placa: row.vehicle_plate || 'Não informada',
     valor: positiveAmount(row.total) ? moneyBR(row.total) : null,
     status: STATUS_LABELS[row.status] || row.status,
   }));
-  const orcamentos = (quotesResult.data || []).filter(matchRow).slice(0, 5).map((row) => ({
-    tipo: 'Orçamento', servico: row.reference, placa: row.vehicle_plate || 'Não informada',
-    valor: positiveAmount(row.total) ? moneyBR(row.total) : null,
-    status: STATUS_LABELS[row.status] || row.status,
-    aprovacao: row.details?.aprovacao || (row.status === 'concluido' ? 'aprovado' : row.status === 'cancelado' ? 'recusado' : 'pendente'),
-    validade: row.valid_until || row.details?.validade || null,
-  }));
-  return { ok: true, ordens_de_servico: ordens, orcamentos, encontrou: ordens.length > 0 || orcamentos.length > 0 };
+  const orcamentos = (quotesResult.data || []).filter(matchRow).slice(0, 5).map((row) => {
+    const token = String(row.details?.public_short_token || '');
+    const fichaUrl = /^(?:[A-Za-z0-9_-]{10}|[A-Za-z0-9_-]{22})$/.test(token) ? `${baseUrl}/f/${token}` : null;
+    return {
+      tipo: 'Orçamento', servico: row.reference, placa: row.vehicle_plate || 'Não informada',
+      valor: positiveAmount(row.total) ? moneyBR(row.total) : null,
+      status: STATUS_LABELS[row.status] || row.status,
+      aprovacao: row.details?.aprovacao || (row.status === 'concluido' ? 'aprovado' : row.status === 'cancelado' ? 'recusado' : 'pendente'),
+      validade: row.valid_until || row.details?.validade || null,
+      ...(fichaUrl ? { ficha_url: fichaUrl } : {}),
+    };
+  });
+  const agendamentos = (appointmentsResult.data || [])
+    .filter((row) => {
+      const rowPlate = String(row.vehicle_plate || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      return phoneMatchesVariations(row.contact_phone, variations) && (!cleanPlaca || rowPlate === cleanPlaca);
+    })
+    .slice(0, 5)
+    .map((row) => {
+      const dt = new Date(row.starts_at);
+      const dataStr = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: 'numeric' }).format(dt);
+      const horaStr = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(dt);
+      return {
+        servico: row.service_type || row.title,
+        placa: row.vehicle_plate || 'Não informada',
+        data: dataStr,
+        hora: horaStr,
+        status: STATUS_LABELS[row.status] || row.status,
+      };
+    });
+  return {
+    ok: true,
+    ordens_de_servico: ordens,
+    orcamentos,
+    agendamentos,
+    encontrou: ordens.length > 0 || orcamentos.length > 0 || agendamentos.length > 0,
+  };
 }
 
 function phoneMatchesQuotePhone(rawPhone, phone) {
@@ -386,7 +433,7 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
   if (pending.length > 1) return { ok: false, tipo: 'ambiguo' };
   const quote = pending[0];
   const token = String(quote.details?.public_short_token || '');
-  const fichaUrl = /^[A-Za-z0-9_-]{10}$/.test(token)
+  const fichaUrl = /^(?:[A-Za-z0-9_-]{10}|[A-Za-z0-9_-]{22})$/.test(token)
     ? `${String(config.publicSiteUrl || 'https://benittesoficina.com.br').replace(/\/$/, '')}/f/${token}`
     : null;
 
@@ -576,17 +623,20 @@ export async function agendarVisita({ nome, servico, data, hora = '09:00', placa
   if (cleanDate === hojeEmSaoPaulo() && startsAt.getTime() <= Date.now()) {
     return { ok: false, mensagem: 'Esse horário já passou. Escolha um horário futuro.' };
   }
+  const windowStart = new Date(startsAt.getTime() - 29 * 60 * 1000).toISOString();
+  const windowEnd = new Date(startsAt.getTime() + 29 * 60 * 1000).toISOString();
   const { data: sameSlot, error: slotError } = await supabase
     .from('appointments')
     .select('id,status')
-    .eq('starts_at', startsAt.toISOString())
+    .gte('starts_at', windowStart)
+    .lte('starts_at', windowEnd)
     .limit(20);
   if (slotError) {
     logWarn('Agendamento', `Não foi possível verificar conflitos de horário: ${slotError.message}`);
     return { ok: false, indisponivel: true, mensagem: 'Não consegui confirmar se esse horário está disponível. Tente novamente em instantes.' };
   }
   if ((sameSlot || []).some((appointment) => !['cancelado', 'concluido'].includes(String(appointment.status || '').toLowerCase()))) {
-    return { ok: false, ocupado: true, mensagem: 'Esse horário acabou de ficar ocupado. Escolha outro horário dentro do expediente.' };
+    return { ok: false, ocupado: true, mensagem: 'Esse horário (ou um horário muito próximo) acabou de ficar ocupado. Escolha outro horário dentro do expediente.' };
   }
 
   const { data: created, error } = await supabase
@@ -627,6 +677,142 @@ export async function agendarVisita({ nome, servico, data, hora = '09:00', placa
   return { ok: true, id: created?.id, data: cleanDate, hora: cleanHora, servico: cleanService, nome: cleanName, aviso_oficina: ownerAlerted };
 }
 
+export async function cancelarAgendamento({ data = '', placa = '', motivo = '' } = {}, context = {}) {
+  const phone = String(context.telefone || '').replace(/\D/g, '');
+  const variations = phone ? obterVariacoesTelefone(phone) : [];
+  if (!variations.length) return { ok: false, mensagem: 'Não identifiquei seu número para localizar o agendamento.' };
+  const cleanPlate = String(placa || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+  const { data: rows, error } = await supabase
+    .from('appointments')
+    .select('id,title,service_type,vehicle_plate,starts_at,status,contact_phone,notes')
+    .in('contact_phone', variations)
+    .not('status', 'in', '("cancelado","concluido")')
+    .order('starts_at', { ascending: true })
+    .limit(20);
+  if (error) {
+    logWarn('Agendamento', `Falha ao buscar agendamento para cancelar: ${error.message}`);
+    return { ok: false, indisponivel: true, mensagem: 'Não consegui consultar seus agendamentos agora.' };
+  }
+
+  const matches = (rows || []).filter((row) => {
+    if (!phoneMatchesVariations(row.contact_phone, variations)) return false;
+    if (cleanPlate && String(row.vehicle_plate || '').toUpperCase().replace(/[^A-Z0-9]/g, '') !== cleanPlate) return false;
+    if (data && dataISOValida(data)) {
+      const ymd = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(row.starts_at));
+      if (ymd !== data) return false;
+    }
+    return true;
+  });
+
+  if (matches.length === 0) return { ok: false, nao_encontrado: true, mensagem: 'Não encontrei nenhum agendamento ativo para cancelar neste número.' };
+  if (matches.length > 1) return { ok: false, ambiguo: true, mensagem: 'Encontrei mais de um agendamento ativo. Informe a data ou a placa do veículo.' };
+
+  const target = matches[0];
+  const reasonText = String(motivo || '').trim().slice(0, 300);
+  const nextNotes = [target.notes, reasonText ? `Cancelado via WhatsApp: ${reasonText}` : 'Cancelado via WhatsApp'].filter(Boolean).join('\n');
+  const { error: updateError } = await supabase
+    .from('appointments')
+    .update({ status: 'cancelado', notes: nextNotes })
+    .eq('id', target.id);
+  if (updateError) {
+    logWarn('Agendamento', `Falha ao cancelar agendamento: ${updateError.message}`);
+    return { ok: false, mensagem: 'Não consegui cancelar o agendamento agora.' };
+  }
+
+  const dt = new Date(target.starts_at);
+  const dataStr = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: 'numeric' }).format(dt);
+  const horaStr = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(dt);
+  logAction('Agendamento', `Cancelado via WhatsApp: ${target.service_type || target.title} (${dataStr} ${horaStr})`);
+  return { ok: true, servico: target.service_type || target.title, data: dataStr, hora: horaStr };
+}
+
+export async function remarcarAgendamento({ data_atual = '', nova_data, nova_hora = '09:00', placa = '' } = {}, context = {}) {
+  const phone = String(context.telefone || '').replace(/\D/g, '');
+  const variations = phone ? obterVariacoesTelefone(phone) : [];
+  if (!variations.length) return { ok: false, mensagem: 'Não identifiquei seu número para localizar o agendamento.' };
+  const cleanNewDate = String(nova_data || '').trim();
+  const cleanNewHora = String(nova_hora || '').trim() || '09:00';
+  if (!dataISOValida(cleanNewDate) || !/^\d{2}:\d{2}$/.test(cleanNewHora) || minutosDoDia(cleanNewHora) === null) {
+    return { ok: false, mensagem: 'Nova data ou horário inválido.' };
+  }
+  if (cleanNewDate < hojeEmSaoPaulo()) return { ok: false, mensagem: 'A nova data já passou. Informe uma data futura.' };
+
+  const schedule = await obterExpediente(cleanNewDate);
+  if (!schedule.ok) return { ok: false, indisponivel: schedule.indisponivel, mensagem: schedule.erro };
+  if (schedule.fechado) return { ok: false, fechado: true, mensagem: `Não consigo remarcar: ${schedule.motivo}.` };
+  const minute = minutosDoDia(cleanNewHora);
+  if (minute < schedule.start || minute >= schedule.end) {
+    return { ok: false, fora_do_expediente: true, mensagem: `Esse horário fica fora do expediente (${schedule.dayCfg.start} às ${schedule.dayCfg.end}).` };
+  }
+  if (schedule.breakStart !== null && minute >= schedule.breakStart && minute < schedule.breakEnd) {
+    return { ok: false, em_pausa: true, mensagem: `Esse horário fica durante a pausa (${schedule.dayCfg.breakStart} às ${schedule.dayCfg.breakEnd}).` };
+  }
+  if (schedule.holiday && minute >= schedule.holidayStart && minute < schedule.holidayEnd) {
+    return { ok: false, folga_parcial: true, mensagem: `A oficina estará fechada nesse horário.` };
+  }
+
+  const startsAt = new Date(`${cleanNewDate}T${cleanNewHora}:00-03:00`);
+  if (cleanNewDate === hojeEmSaoPaulo() && startsAt.getTime() <= Date.now()) {
+    return { ok: false, mensagem: 'Esse horário já passou. Escolha um horário futuro.' };
+  }
+
+  const cleanPlate = String(placa || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const { data: rows, error } = await supabase
+    .from('appointments')
+    .select('id,title,service_type,vehicle_plate,starts_at,status,contact_phone,details')
+    .in('contact_phone', variations)
+    .not('status', 'in', '("cancelado","concluido")')
+    .order('starts_at', { ascending: true })
+    .limit(20);
+  if (error) {
+    logWarn('Agendamento', `Falha ao buscar agendamento para remarcar: ${error.message}`);
+    return { ok: false, indisponivel: true, mensagem: 'Não consegui consultar seus agendamentos agora.' };
+  }
+
+  const matches = (rows || []).filter((row) => {
+    if (!phoneMatchesVariations(row.contact_phone, variations)) return false;
+    if (cleanPlate && String(row.vehicle_plate || '').toUpperCase().replace(/[^A-Z0-9]/g, '') !== cleanPlate) return false;
+    if (data_atual && dataISOValida(data_atual)) {
+      const ymd = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(row.starts_at));
+      if (ymd !== data_atual) return false;
+    }
+    return true;
+  });
+
+  if (matches.length === 0) return { ok: false, nao_encontrado: true, mensagem: 'Não encontrei um agendamento ativo neste número para remarcar.' };
+  if (matches.length > 1) return { ok: false, ambiguo: true, mensagem: 'Encontrei mais de um agendamento ativo. Informe a data atual ou a placa do veículo.' };
+
+  const target = matches[0];
+  const windowStart = new Date(startsAt.getTime() - 29 * 60 * 1000).toISOString();
+  const windowEnd = new Date(startsAt.getTime() + 29 * 60 * 1000).toISOString();
+  const { data: sameSlot, error: slotError } = await supabase
+    .from('appointments')
+    .select('id,status')
+    .gte('starts_at', windowStart)
+    .lte('starts_at', windowEnd)
+    .limit(20);
+  if (slotError) {
+    return { ok: false, indisponivel: true, mensagem: 'Não consegui confirmar a disponibilidade do novo horário.' };
+  }
+  if ((sameSlot || []).some((a) => a.id !== target.id && !['cancelado', 'concluido'].includes(String(a.status || '').toLowerCase()))) {
+    return { ok: false, ocupado: true, mensagem: 'Esse novo horário já está ocupado. Escolha outro horário.' };
+  }
+
+  const nextDetails = { ...(target.details || {}), data: cleanNewDate, hora: cleanNewHora };
+  const { error: updateError } = await supabase
+    .from('appointments')
+    .update({ starts_at: startsAt.toISOString(), details: nextDetails })
+    .eq('id', target.id);
+  if (updateError) {
+    logWarn('Agendamento', `Falha ao remarcar agendamento: ${updateError.message}`);
+    return { ok: false, mensagem: 'Não consegui remarcar o agendamento agora.' };
+  }
+
+  logAction('Agendamento', `Remarcado via WhatsApp: ${target.service_type || target.title} -> ${cleanNewDate} ${cleanNewHora}`);
+  return { ok: true, servico: target.service_type || target.title, nova_data: cleanNewDate, nova_hora: cleanNewHora };
+}
+
 export async function verificarOficinaFechadaAgora() {
   try {
     const [{ details: hor, error: horError }, botCfg] = await Promise.all([
@@ -651,10 +837,13 @@ export async function verificarOficinaFechadaAgora() {
     const holidays = Array.isArray(hor.holidays) ? hor.holidays : [];
     const holiday = holidays.find((h) => h.date === ymd);
     let isClosed = false;
+    let closeReason = 'fechada';
+    let returnTime = null;
 
     if (holiday) {
       if (holiday.allDay) {
         isClosed = true;
+        closeReason = 'folga';
       } else {
         const holidayStart = minutosDoDia(holiday.startTime);
         const holidayEnd = minutosDoDia(holiday.endTime);
@@ -662,7 +851,11 @@ export async function verificarOficinaFechadaAgora() {
           logWarn('Horário', `Folga parcial inválida em ${ymd}; resposta da IA bloqueada.`);
           return { fechada: false, indisponivel: true };
         }
-        if (nowMin >= holidayStart && nowMin < holidayEnd) isClosed = true;
+        if (nowMin >= holidayStart && nowMin < holidayEnd) {
+          isClosed = true;
+          closeReason = 'folga';
+          returnTime = holiday.endTime;
+        }
       }
     }
 
@@ -676,6 +869,7 @@ export async function verificarOficinaFechadaAgora() {
       } else {
         if (!dayCfg.open) {
           isClosed = true;
+          closeReason = 'fechada';
         } else {
           const startMin = minutosDoDia(dayCfg.start);
           const endMin = minutosDoDia(dayCfg.end);
@@ -685,6 +879,8 @@ export async function verificarOficinaFechadaAgora() {
           }
           if (nowMin < startMin || nowMin >= endMin) {
             isClosed = true;
+            closeReason = 'fechada';
+            if (nowMin < startMin) returnTime = dayCfg.start;
           } else if (
             dayCfg.hasBreak &&
             minutosDoDia(dayCfg.breakStart) !== null &&
@@ -693,6 +889,8 @@ export async function verificarOficinaFechadaAgora() {
             nowMin < minutosDoDia(dayCfg.breakEnd)
           ) {
             isClosed = true;
+            closeReason = 'pausa';
+            returnTime = dayCfg.breakEnd;
           } else if (dayCfg.hasBreak && (
             minutosDoDia(dayCfg.breakStart) === null ||
             minutosDoDia(dayCfg.breakEnd) === null ||
@@ -707,13 +905,31 @@ export async function verificarOficinaFechadaAgora() {
       }
     }
 
+    const defaultClosedMsg = closeReason === 'pausa' && returnTime
+      ? `Olá! No momento estamos em horário de pausa na *${config.workshopName}* e retornamos às *${returnTime}*. Assim que voltarmos, respondemos sua mensagem! 👋`
+      : returnTime
+        ? `Olá! No momento a *${config.workshopName}* está fechada. Retomamos o atendimento às *${returnTime}* e já responderemos sua mensagem! 👋`
+        : `Olá! No momento a *${config.workshopName}* está fechada. Assim que retomarmos o atendimento, responderemos sua mensagem! 👋`;
+
+    const configuredMsg = String(botCfg?.closed_auto_reply_message || '').trim();
+    const isDefaultConfigured = configuredMsg.startsWith('Olá! 👋 No momento a *Benittes Oficina Mecânica* está fechada.');
+    const rawMsg = (!configuredMsg || (closeReason === 'pausa' && isDefaultConfigured))
+      ? defaultClosedMsg
+      : configuredMsg;
+
+    const finalMsg = applyMessageTemplate(rawMsg, {
+      oficina: config.workshopName,
+      horario: returnTime || '',
+      volta: returnTime || '',
+    });
+
     return {
       fechada: isClosed,
+      motivo: closeReason,
+      voltaAs: returnTime,
       responder: botCfg?.closed_auto_reply_enabled !== false,
       botConfig: botCfg,
-      mensagem:
-        botCfg?.closed_auto_reply_message ||
-        'Olá! 👋 No momento a *Benittes Oficina Mecânica* está fechada. Assim que retomarmos o atendimento, responderemos sua mensagem!',
+      mensagem: finalMsg || defaultClosedMsg,
     };
   } catch {
     return { fechada: false, indisponivel: true };
@@ -775,7 +991,7 @@ export const ferramentasSchema = [
     type: 'function',
     function: {
       name: 'consultarStatusOS',
-      description: 'Consulta o status de Ordens de Serviço do cliente pelo número ou placa.',
+      description: 'Consulta em tempo real o status de Ordens de Serviço, orçamentos (com link da ficha online) e agendamentos ativos do cliente pelo número ou placa.',
       parameters: {
         type: 'object',
         properties: {
@@ -837,6 +1053,38 @@ export const ferramentasSchema = [
   {
     type: 'function',
     function: {
+      name: 'remarcarAgendamento',
+      description: 'Remarca um agendamento ativo do cliente para uma nova data/horário.',
+      parameters: {
+        type: 'object',
+        properties: {
+          data_atual: { type: 'string', description: 'Data atual do agendamento (YYYY-MM-DD), se informada.' },
+          nova_data: { type: 'string', description: 'Nova data desejada (YYYY-MM-DD).' },
+          nova_hora: { type: 'string', description: 'Novo horário desejado (HH:MM, padrão 09:00).' },
+          placa: { type: 'string', description: 'Placa opcional se houver mais de um agendamento.' },
+        },
+        required: ['nova_data'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'cancelarAgendamento',
+      description: 'Cancela um agendamento ativo do cliente na oficina.',
+      parameters: {
+        type: 'object',
+        properties: {
+          data: { type: 'string', description: 'Data do agendamento (YYYY-MM-DD), se informada.' },
+          placa: { type: 'string', description: 'Placa opcional se houver mais de um agendamento.' },
+          motivo: { type: 'string', description: 'Motivo opcional do cancelamento.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'chamarAtendente',
       description: 'Transfere a conversa para um atendente humano da oficina e pausa a IA.',
       parameters: {
@@ -870,6 +1118,10 @@ export async function executarFerramenta(nome, args = {}, context = {}) {
         return await consultarHorarios(args);
       case 'agendarVisita':
         return await agendarVisita(args, context);
+      case 'remarcarAgendamento':
+        return await remarcarAgendamento(args, context);
+      case 'cancelarAgendamento':
+        return await cancelarAgendamento(args, context);
       case 'chamarAtendente':
         return await chamarAtendente(args, context);
       default:

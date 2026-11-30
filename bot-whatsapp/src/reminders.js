@@ -70,7 +70,7 @@ async function processAppointments(settings, now) {
   const dueLimit = new Date(now.getTime() + leadMs).toISOString();
   await forEachPage((from, to) => supabase.from('appointments')
     .select('id,title,service_type,customer_name,contact_phone,vehicle_plate,starts_at,status')
-    .in('status', ['novo', 'em_andamento', 'aguardando', 'scheduled'])
+    .in('status', ['novo', 'confirmado', 'agendado', 'em_andamento', 'aguardando', 'scheduled'])
     .not('contact_phone', 'is', null)
     .gte('starts_at', now.toISOString())
     .lte('starts_at', dueLimit)

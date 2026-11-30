@@ -73,7 +73,9 @@ import {
   resolverLidParaTelefoneAsync,
   registrarMapeamentoLid,
   normalizarTelefoneBR,
+  extrairPrimeiroNome,
 } from './src/phone-utils.js';
+import { addMessage } from './src/memory.js';
 import { isSafeWhatsAppJid } from './src/security-utils.js';
 
 clearScreen();
@@ -240,13 +242,20 @@ async function startBot() {
           const lastSent = closedReplyCooldown.get(chatKey) || 0;
           if (Date.now() - lastSent >= CLOSED_REPLY_COOLDOWN_MS) {
             try {
-              const sentMessage = await sendHumanizedMessage(socket, jid, closedState.mensagem, { immediate: true });
+              const primeiroNome = extrairPrimeiroNome(message.pushName || '');
+              const nomeParaMsg = primeiroNome && primeiroNome !== 'Cliente' ? primeiroNome : '';
+              const mensagemFechamento = String(closedState.mensagem || '')
+                .replace(/\{\{\s*nome\s*\}\}/gi, nomeParaMsg)
+                .replace(/\s{2,}/g, ' ')
+                .trim();
+              const sentMessage = await sendHumanizedMessage(socket, jid, mensagemFechamento, { immediate: true });
               closedReplyCooldown.set(chatKey, Date.now());
+              addMessage(chatKey, 'assistant', mensagemFechamento);
               void registrarMensagemChat({
                 phone: chatKey,
                 direction: 'outgoing',
-                senderName: 'Oficina Fechada (Automático)',
-                body: closedState.mensagem,
+                senderName: closedState.motivo === 'pausa' ? 'Pausa / Almoço (Automático)' : 'Oficina Fechada (Automático)',
+                body: mensagemFechamento,
                 messageKey: sentMessage?.key?.id || null,
                 insertOnly: true,
               });

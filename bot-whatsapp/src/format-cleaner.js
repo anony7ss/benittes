@@ -75,7 +75,7 @@ export function sanitizarMensagemWhatsApp(text, options = {}) {
   // 12. Remove emojis desnecessários colados imediatamente após pontos de interrogação (ex: "? 💕" -> "?")
   cleaned = cleaned.replace(/\?\s*[\p{Extended_Pictographic}\uFE0F\u200D\u20E3]+/gu, '?');
 
-  // 13. Controle de Emojis: respeita maxEmojis (padrão 1), sem forçar nenhum emoji
+  // 13. Controle de Emojis: respeita maxEmojis (padrão 1) e garante ao menos 1 emoji natural
   const maxPermitido = typeof options.maxEmojis === 'number' ? options.maxEmojis : 1;
   const emojisEncontrados = [...cleaned.matchAll(EMOJI_REGEX)];
 
@@ -88,6 +88,24 @@ export function sanitizarMensagemWhatsApp(text, options = {}) {
       }
       return '';
     });
+  } else if (
+    emojisEncontrados.length === 0 &&
+    maxPermitido >= 1 &&
+    options.ensureOneEmoji !== false &&
+    cleaned.trim().length > 0 &&
+    !cleaned.trim().endsWith('?')
+  ) {
+    const lower = cleaned.toLowerCase();
+    const emoji = /\b(agendad|hor[aá]rio|remarcad|visita)\b/.test(lower)
+      ? '📅'
+      : /\b(aprovad|confirmad|conclu[ií]d|pronto|registrad)\b/.test(lower)
+        ? '✅'
+        : /\b(endere[cç]o|localiza[cç][aã]o|mapa|rua)\b/.test(lower)
+          ? '📍'
+          : /\b(or[cç]amento|servi[cç]o|pe[cç]a|ve[ií]culo|carro|oficina|revis[aã]o|mec[aâ]nic)\b/.test(lower)
+            ? '🔧'
+            : '😊';
+    cleaned = `${cleaned.trim()} ${emoji}`;
   }
 
   // 13. Limpeza final de espaços extras e quebras excessivas

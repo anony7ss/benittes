@@ -122,7 +122,7 @@ export function QuoteSheetClient({ token }: { token: string }) {
   const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
   const [dark, setDark] = useState(false);
 
-  // Restaura a preferência de tema salva (padrão claro)
+  // Restaura a preferência de tema salva (padrão claro) e limpa ao sair da rota
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem("benittes-quote-theme");
@@ -132,6 +132,9 @@ export function QuoteSheetClient({ token }: { token: string }) {
     } catch {
       document.documentElement.classList.remove("dark");
     }
+    return () => {
+      document.documentElement.classList.remove("dark");
+    };
   }, []);
 
   const toggleTheme = (e: MouseEvent<HTMLButtonElement>) => {
@@ -312,19 +315,21 @@ export function QuoteSheetClient({ token }: { token: string }) {
   const displayedItems = isPending && quote?.permitir_aprovacao_parcial !== false
     ? quoteItems.filter((item) => selectedItemIds.includes(item.id))
     : quoteItems.filter((item) => item.approved !== false);
-  const displayedTotal = quoteItems.length > 0
-    ? displayedItems.length > 0 && displayedItems.every((item) => Number.isFinite(item.unit_price) && item.unit_price > 0)
-      ? (() => {
-          const subtotal = displayedItems.reduce((sum, item) => sum + item.qty * item.unit_price, 0);
-          const fullSubtotal = quoteItems.reduce((sum, item) => sum + item.qty * Math.max(0, item.unit_price), 0);
-          const requestedDiscount = Math.max(0, Number(quote?.desconto_valor ?? 0) || 0);
-          const discount = quote?.desconto_tipo === "fixo"
-            ? fullSubtotal > 0 ? requestedDiscount * subtotal / fullSubtotal : 0
-            : subtotal * Math.min(100, requestedDiscount) / 100;
-          return Math.max(0, Math.round((subtotal - discount) * 100) / 100);
-        })()
-      : null
-    : quote && quote.amount > 0 ? quote.amount : null;
+  const displayedTotal = isApproved && workOrder && Number.isFinite(workOrder.total) && workOrder.total > 0
+    ? workOrder.total
+    : quoteItems.length > 0
+      ? displayedItems.length > 0 && displayedItems.every((item) => Number.isFinite(item.unit_price) && item.unit_price > 0)
+        ? (() => {
+            const subtotal = displayedItems.reduce((sum, item) => sum + item.qty * item.unit_price, 0);
+            const fullSubtotal = quoteItems.reduce((sum, item) => sum + item.qty * Math.max(0, item.unit_price), 0);
+            const requestedDiscount = Math.max(0, Number(quote?.desconto_valor ?? 0) || 0);
+            const discount = quote?.desconto_tipo === "fixo"
+              ? fullSubtotal > 0 ? requestedDiscount * subtotal / fullSubtotal : 0
+              : subtotal * Math.min(100, requestedDiscount) / 100;
+            return Math.max(0, Math.round((subtotal - discount) * 100) / 100);
+          })()
+        : null
+      : quote && quote.amount > 0 ? quote.amount : null;
   const selectedItemsHavePendingPrice = displayedItems.some((item) => !Number.isFinite(item.unit_price) || item.unit_price <= 0);
   const canApprove = quoteItems.length > 0
     ? displayedItems.length > 0 && !selectedItemsHavePendingPrice && displayedTotal !== null && displayedTotal > 0
