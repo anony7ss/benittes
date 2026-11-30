@@ -450,7 +450,7 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
     }
 
     if (mediaError) {
-      const sentReply = await sendHumanizedMessage(socket, jid, mediaError, { immediate: true });
+      const sentReply = await sendHumanizedMessage(socket, jid, mediaError, { immediate: true, skipChatLog: true });
       void registrarMensagemChat({
         phone: telefone || jid,
         direction: 'outgoing',
@@ -491,7 +491,7 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
       const requestedReply = respostaDecisaoOrcamento(result, quoteDecision, nomeCliente);
       const safeReply = sanitizarMensagemWhatsApp(verificarSegurancaSaida(requestedReply).resposta);
       if (safeReply) {
-        const sentMessage = await sendHumanizedMessage(socket, jid, safeReply, { immediate: true });
+        const sentMessage = await sendHumanizedMessage(socket, jid, safeReply, { immediate: true, skipChatLog: true });
         addMessage(chatKey, 'user', cleanText);
         addMessage(chatKey, 'assistant', safeReply);
         void registrarMensagemChat({
@@ -511,7 +511,7 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
 
     const quickGreeting = respostaRapidaSaudacao(cleanText);
     if (quickGreeting) {
-      const sentMessage = await sendHumanizedMessage(socket, jid, quickGreeting, { immediate: true });
+      const sentMessage = await sendHumanizedMessage(socket, jid, quickGreeting, { immediate: true, skipChatLog: true });
       addMessage(chatKey, 'user', cleanText);
       addMessage(chatKey, 'assistant', quickGreeting);
       void registrarMensagemChat({
