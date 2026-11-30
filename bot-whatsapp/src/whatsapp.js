@@ -73,20 +73,34 @@ const baileysErrorSink = new Writable({
     try {
       const entry = JSON.parse(String(chunk));
       const event = String(entry.msg || 'erro Baileys').replace(/[\r\n]+/g, ' ').slice(0, 100);
+      const level = Number(entry.level || 0);
+      const isRetryDiagnostic = /recv retry request|recv retry for not fromMe message|will not send message again|received unavailable message/i.test(event);
+      // Baileys only reports its resend decisions at debug/info. Keep the
+      // normal warning/error stream and forward only these targeted events.
+      if (level < 40 && !isRetryDiagnostic) {
+        callback();
+        return;
+      }
       const error = entry.err || entry.error || {};
       const reason = String(error.message || '').replace(/[\r\n]+/g, ' ').slice(0, 140);
       const trace = String(error.stack || '').split(/\r?\n/).slice(1, 3).join(' <- ').replace(/[\r\n]+/g, ' ').slice(0, 180);
-      const key = entry.key || entry.node?.key || null;
-      const ref = messageRef(key?.id || entry.node?.attrs?.id);
-      const chat = diagnosticChatRef(key?.remoteJid || key?.participant || '');
-      logWarn('Baileys', `${event}${reason ? `: ${reason}` : ''} (${chat}; msg ${ref}${trace ? `; origem ${trace}` : ''}).`);
+      const key = entry.key || entry.node?.key || {};
+      const attrs = entry.attrs || entry.node?.attrs || {};
+      const ref = messageRef(key.id || entry.ids?.[0] || attrs.id);
+      const chat = diagnosticChatRef(key.remoteJid || key.participant || attrs.from || '');
+      const participant = key.participant || attrs.participant || attrs.from || '';
+      const peerType = String(participant).endsWith('@lid') ? 'LID' : participant ? 'PN' : 'sem-participante';
+      const retry = isRetryDiagnostic
+        ? `; retransmissão ${key.fromMe === false ? 'recebida' : 'solicitada'}; destino ${peerType}`
+        : '';
+      logWarn('Baileys', `${event}${reason ? `: ${reason}` : ''} (${chat}; msg ${ref}${retry}${trace ? `; origem ${trace}` : ''}).`);
     } catch {
       logWarn('Baileys', 'O Baileys registrou um erro; detalhe estruturado indisponível.');
     }
     callback();
   },
 });
-const baileysLogger = pino({ level: 'warn' }, baileysErrorSink);
+const baileysLogger = pino({ level: 'debug' }, baileysErrorSink);
 
 let activeSocket = null;
 let activeSaveCreds = null;
@@ -384,9 +398,12 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
     retryRequestDelayMs: 2000,
     getMessage: async (key) => {
       if (!key?.id) return undefined;
+      const chatRef = diagnosticChatRef(key.remoteJid || key.participant || '');
+      const jidType = String(key.remoteJid || '').endsWith('@lid') ? 'LID' : 'PN';
 
       // 1. Tenta recuperar do cache recente em memória
       if (messageStore.has(key.id)) {
+        logInfo('WhatsApp / retransmissão', `Mensagem encontrada na memória (${chatRef}; ${jidType}; msg ${messageRef(key.id)}).`);
         return messageStore.get(key.id);
       }
 
@@ -406,11 +423,12 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
         if (body && (!data?.media_type || data.media_type === 'text')) {
           const recoveredMessage = { conversation: body };
           saveToMessageStore(key.id, recoveredMessage, key.remoteJid);
-          logInfo('WhatsApp', `Conteúdo da mensagem ${key.id} recuperado para retransmissão.`);
+          logInfo('WhatsApp / retransmissão', `Mensagem recuperada do Supabase (${chatRef}; ${jidType}; msg ${messageRef(key.id)}).`);
           return recoveredMessage;
         }
+        logWarn('WhatsApp / retransmissão', `Mensagem solicitada não encontrada no cache nem no Supabase (${chatRef}; ${jidType}; msg ${messageRef(key.id)}).`);
       } catch (error) {
-        logWarn('WhatsApp', `Falha ao recuperar mensagem ${key.id} para retransmissão: ${error?.message || error}`);
+        logWarn('WhatsApp / retransmissão', `Falha ao recuperar mensagem (${chatRef}; ${jidType}; msg ${messageRef(key.id)}): ${error?.message || error}`);
       } finally {
         logLatency('WhatsApp / recuperar mensagem para retry', performance.now() - lookupStartedAt);
       }

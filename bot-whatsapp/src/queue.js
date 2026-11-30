@@ -122,12 +122,11 @@ export async function sendHumanizedMessage(sock, jid, text, options = {}) {
     if (!options.skipChatLog) {
       registrarMensagemChat({
         phone: jid,
-        remoteJid: jid,
-        senderName: 'Benittes Oficina',
-        fromMe: true,
-        senderType: options.senderType || 'bot_ai',
-        content: formattedText,
+        direction: 'outgoing',
+        senderName: options.senderType === 'admin_manual' ? 'Equipe' : 'Benittes Oficina',
+        body: formattedText,
         mediaType: 'text',
+        messageKey: sent?.key?.id || null,
       });
     }
 
@@ -191,12 +190,11 @@ export async function sendHumanizedVoice(sock, jid, audioBuffer, options = {}) {
     if (!options.skipChatLog) {
       registrarMensagemChat({
         phone: jid,
-        remoteJid: jid,
+        direction: 'outgoing',
         senderName: 'Benittes Oficina',
-        fromMe: true,
-        senderType: 'bot_ai',
-        content: options.transcription || '🎤 [Nota de voz enviada]',
+        body: options.transcription || '🎤 [Nota de voz enviada]',
         mediaType: 'audio',
+        messageKey: sent?.key?.id || null,
       });
     }
 
@@ -256,13 +254,12 @@ export async function sendHumanizedMedia(sock, jid, mediaBuffer, options = {}) {
     if (!options.skipChatLog) {
       registrarMensagemChat({
         phone: jid,
-        remoteJid: jid,
-        senderName: 'Benittes Oficina',
-        fromMe: true,
-        senderType: options.senderType || 'admin_manual',
-        content: caption || (mediaType === 'audio' ? '🎤 [Áudio enviado]' : mediaType === 'video' ? '🎞️ [Vídeo enviado]' : '📷 [Imagem enviada]'),
+        direction: 'outgoing',
+        senderName: options.senderType === 'bot_ai' ? 'Benittes Oficina' : 'Equipe',
+        body: caption || (mediaType === 'audio' ? '🎤 [Áudio enviado]' : mediaType === 'video' ? '🎞️ [Vídeo enviado]' : '📷 [Imagem enviada]'),
         mediaType,
         mediaUrl: options.mediaUrl || null,
+        messageKey: sent?.key?.id || null,
       });
     }
 
