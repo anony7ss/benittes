@@ -179,7 +179,13 @@ async function startBot() {
           const pn = message?.key?.senderPn || message?.key?.remoteJidAlt;
           if (pn) {
             telefone = normalizarTelefoneBR(String(pn).split('@')[0].split(':')[0]);
-            if (telefone) await registrarMapeamentoLid(jid, telefone);
+            if (telefone) {
+              await registrarMapeamentoLid({
+                lid: jid,
+                phone: telefone,
+                name: message.pushName || null,
+              });
+            }
           } else {
             telefone = (await resolverLidParaTelefone(jid)) || '';
           }

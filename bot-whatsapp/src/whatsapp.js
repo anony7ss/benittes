@@ -1,6 +1,5 @@
 import NodeCache from '@cacheable/node-cache';
 import baileysPkg, {
-  Browsers,
   DisconnectReason,
   useMultiFileAuthState,
   fetchLatestBaileysVersion,
@@ -385,10 +384,21 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
       creds: state.creds,
       keys: makeCacheableSignalKeyStore(state.keys, baileysLogger.child({ component: 'signal-keys' })),
     },
-    browser: Browsers.ubuntu('Chrome'),
+    // Identifica a sessão como a aplicação da oficina, como no bot Astra,
+    // em vez de expor o rótulo genérico "Chrome (Ubuntu)" no WhatsApp.
+    browser: ['Benittes Oficina', 'Chrome', '1.0.0'],
     generateHighQualityLinkPreview: false,
     syncFullHistory: false,
-    shouldSyncHistoryMessage: () => false,
+    // O bootstrap/recent contém os vínculos iniciais PN↔LID usados pelo
+    // Signal. Bloquear todos os tipos deixa a sessão sem esses mapeamentos e
+    // causa repetidos "No session record" / "Bad MAC" em mensagens LID.
+    // FULL e ON_DEMAND continuam desativados para não importar histórico longo.
+    shouldSyncHistoryMessage: ({ syncType } = {}) => {
+      const historyTypes = proto.HistorySync.HistorySyncType;
+      return syncType === historyTypes.INITIAL_BOOTSTRAP ||
+        syncType === historyTypes.RECENT ||
+        syncType === historyTypes.PUSH_NAME;
+    },
     shouldIgnoreJid: (jid) => isJidBroadcast(jid) || isJidStatusBroadcast(jid) || isJidNewsletter(jid) || String(jid || '').endsWith('@g.us'),
     msgRetryCounterCache,
     markOnlineOnConnect: true,
