@@ -73,6 +73,12 @@ const baileysErrorSink = new Writable({
       const entry = JSON.parse(String(chunk));
       const event = String(entry.msg || 'erro Baileys').replace(/[\r\n]+/g, ' ').slice(0, 100);
       const level = Number(entry.level || 0);
+      // Falhas temporárias de descriptografia Signal já são tratadas e logadas
+      // de forma estruturada em messages.upsert (Falha E2E ...).
+      if (/^failed to decrypt message$/i.test(event)) {
+        callback();
+        return;
+      }
       const isRetryDiagnostic = /recv retry request|recv retry for not fromMe message|will not send message again|received unavailable message/i.test(event);
       // Baileys only reports its resend decisions at debug/info. Keep the
       // normal warning/error stream and forward only these targeted events.
@@ -99,7 +105,16 @@ const baileysErrorSink = new Writable({
     callback();
   },
 });
-const baileysLogger = pino({ level: 'debug' }, baileysErrorSink);
+const baileysLogger = pino(
+  {
+    level: 'debug',
+    serializers: {
+      err: pino.stdSerializers.err,
+      error: pino.stdSerializers.err,
+    },
+  },
+  baileysErrorSink,
+);
 
 let activeSocket = null;
 let activeSaveCreds = null;
@@ -393,7 +408,11 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
     // Signal. Bloquear todos os tipos deixa a sessão sem esses mapeamentos e
     // causa repetidos "No session record" / "Bad MAC" em mensagens LID.
     // FULL e ON_DEMAND continuam desativados para não importar histórico longo.
-    shouldSyncHistoryMessage: ({ syncType } = {}) => {
+    shouldSyncHistoryMessage: (histNotification = {}) => {
+      const { syncType, mediaKey } = histNotification;
+      // Baileys 6.7.x sempre chama downloadContentFromMessage(msg, 'md-msg-hist'),
+      // que exige mediaKey preenchida (payloads apenas inline falham com empty media key).
+      if (!mediaKey?.length) return false;
       const historyTypes = proto.HistorySync.HistorySyncType;
       return syncType === historyTypes.INITIAL_BOOTSTRAP ||
         syncType === historyTypes.RECENT ||
@@ -402,10 +421,13 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
     shouldIgnoreJid: (jid) => isJidBroadcast(jid) || isJidStatusBroadcast(jid) || isJidNewsletter(jid) || String(jid || '').endsWith('@g.us'),
     msgRetryCounterCache,
     markOnlineOnConnect: true,
+    fireInitQueries: false,
     keepAliveIntervalMs: 30000,
-    connectTimeoutMs: 180000,
+    // Detecta falhas de conexão sem manter o socket preso por minutos.
+    // Baileys mantém o tempo padrão para consultas e retries curtos.
+    connectTimeoutMs: 30000,
     defaultQueryTimeoutMs: 60000,
-    retryRequestDelayMs: 2000,
+    retryRequestDelayMs: 250,
     getMessage: async (key) => {
       if (!key?.id) return undefined;
       const chatRef = diagnosticChatRef(key.remoteJid || key.participant || '');
@@ -561,7 +583,7 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
 
     if (typeof onConnectionUpdate === 'function') {
       try {
-        onConnectionUpdate(sock, update);
+        await onConnectionUpdate(sock, update);
       } catch (err) {
         logError('WhatsApp', `Erro no listener de conexão: ${err?.message || err}`);
       }
@@ -618,6 +640,7 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
 
   // Filtra e processa mensagens recebidas
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
+    if (activeSocket !== sock) return;
     if (!Array.isArray(messages)) return;
     // Armazena todas as mensagens recebidas para responder a retries caso o WhatsApp requisite
     for (const msg of messages) {
@@ -629,6 +652,7 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
     // Processa mensagens em tempo real ('notify') e também mensagens recentes que chegaram
     // durante o handshake/reconexão ('append'), descartando apenas mensagens históricas antigas (>3 min).
     for (const msg of messages) {
+      if (activeSocket !== sock) return;
       const jid = msg.key?.remoteJid;
 
       // Bad MAC/sem chave é um evento temporário do protocolo E2E. O Baileys
@@ -692,15 +716,23 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
       if (msgId && ehMensagemDuplicada(msgId)) continue;
 
       // Se o cliente respondeu, marca mensagens enviadas anteriormente por nós como 'read' (lido)
-      const cleanJidPhone = jid.split('@', 1)[0].split(':', 1)[0].replace(/\D/g, '');
-      if (cleanJidPhone && supabase) {
-        void supabase
-          .from('whatsapp_messages')
-          .update({ status: 'read' })
-          .eq('phone', cleanJidPhone)
-          .eq('from_me', true)
-          .neq('status', 'read')
-          .then(() => {}, () => {});
+      if (supabase) {
+        let readPhone = jid.split('@', 1)[0].split(':', 1)[0].replace(/\D/g, '');
+        if (isLid(jid)) {
+          const senderPn = msg.key?.senderPn || msg.key?.remoteJidAlt;
+          const pnDigits = senderPn ? String(senderPn).split('@', 1)[0].split(':', 1)[0].replace(/\D/g, '') : '';
+          readPhone = pnDigits || String(resolverLidParaTelefone(jid) || '').replace(/\D/g, '');
+        }
+        if (readPhone.length === 10 || readPhone.length === 11) readPhone = `55${readPhone}`;
+        if (/^55\d{10,11}$/.test(readPhone)) {
+          void supabase
+            .from('whatsapp_messages')
+            .update({ status: 'read' })
+            .eq('phone', readPhone)
+            .eq('direction', 'outgoing')
+            .neq('status', 'read')
+            .then(() => {}, () => {});
+        }
       }
 
       const chatPersistStartedAt = performance.now();
@@ -746,16 +778,30 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
       else if (statusNum === 2) mappedStatus = 'sent';
 
       if (mappedStatus && supabase) {
-        const cleanP = jid.split('@', 1)[0].split(':', 1)[0].replace(/\D/g, '');
+        const messageKey = update.key?.id ? String(update.key.id) : null;
         try {
-          await supabase
-            .from('whatsapp_messages')
-            .update({ status: mappedStatus })
-            .eq('phone', cleanP)
-            .eq('from_me', true)
-            .neq('status', 'read')
-            .order('created_at', { ascending: false })
-            .limit(5);
+          if (messageKey) {
+            await supabase
+              .from('whatsapp_messages')
+              .update({ status: mappedStatus })
+              .eq('message_key', messageKey)
+              .eq('direction', 'outgoing')
+              .neq('status', 'read');
+          } else {
+            let cleanP = jid.split('@', 1)[0].split(':', 1)[0].replace(/\D/g, '');
+            if (isLid(jid)) {
+              cleanP = String(resolverLidParaTelefone(jid) || '').replace(/\D/g, '');
+            }
+            if (cleanP.length === 10 || cleanP.length === 11) cleanP = `55${cleanP}`;
+            if (/^55\d{10,11}$/.test(cleanP)) {
+              await supabase
+                .from('whatsapp_messages')
+                .update({ status: mappedStatus })
+                .eq('phone', cleanP)
+                .eq('direction', 'outgoing')
+                .neq('status', 'read');
+            }
+          }
         } catch {}
       }
     }

@@ -1,9 +1,9 @@
 .tv-panel-root .admin-workspace-logo {
   min-width: 30px;
   border-radius: 7px;
-  background: #fff;
-  border: 1px solid #d8d8d5;
-  padding: 3px;
+  background: transparent;
+  border: none;
+  padding: 0;
   display: grid;
   place-items: center;
   flex-shrink: 0;

@@ -282,17 +282,33 @@ export async function registrarMensagemChat({
       return;
     }
 
-    let existingQuery = null;
-    if (outboxId) existingQuery = supabase.from('whatsapp_messages').select('id').eq('outbox_id', outboxId).maybeSingle();
-    else if (messageKey) existingQuery = supabase.from('whatsapp_messages').select('id').eq('message_key', payload.message_key).maybeSingle();
-    const { data: existing, error: lookupError } = existingQuery ? await existingQuery : { data: null, error: null };
-    if (lookupError) throw lookupError;
+    let existing = null;
+    if (outboxId) {
+      const { data, error: lookupError } = await supabase.from('whatsapp_messages').select('id').eq('outbox_id', outboxId).maybeSingle();
+      if (lookupError) throw lookupError;
+      existing = data;
+    }
+    if (!existing?.id && payload.message_key) {
+      const { data, error: lookupError } = await supabase.from('whatsapp_messages').select('id').eq('message_key', payload.message_key).maybeSingle();
+      if (lookupError) throw lookupError;
+      existing = data;
+    }
     if (existing?.id) {
       const { error: updateError } = await supabase.from('whatsapp_messages').update(payload).eq('id', existing.id);
       if (updateError) throw updateError;
     } else {
       const { error: insertError } = await supabase.from('whatsapp_messages').insert(payload);
-      if (insertError) throw insertError;
+      if (insertError) {
+        if (insertError.code === '23505' && payload.message_key) {
+          const { error: updateError } = await supabase
+            .from('whatsapp_messages')
+            .update(payload)
+            .eq('message_key', payload.message_key);
+          if (updateError) throw updateError;
+          return;
+        }
+        throw insertError;
+      }
     }
   } catch (error) {
     logWarn('WhatsApp', `Falha ao sincronizar mensagem com o painel: ${error?.message || error}`);

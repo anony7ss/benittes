@@ -4,15 +4,10 @@ import { useCallback, useEffect, useState, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import {
+  Check,
   CheckCircle2,
-  ClipboardCheck,
-  Clock,
-  FileText,
-  MessageCircle,
   Moon,
-  RefreshCw,
   Sun,
-  Wrench,
   XCircle,
 } from "lucide-react";
 import "@fontsource/poppins/latin-400.css";
@@ -84,51 +79,19 @@ type PublicQuoteData = {
 };
 
 const OS_STEPS = [
-  {
-    key: "orcamento",
-    label: "Orçamento",
-    desc: "Proposta enviada",
-    icon: FileText,
-  },
-  {
-    key: "aprovado",
-    label: "Aprovado",
-    desc: "Aguardando entrada",
-    icon: ClipboardCheck,
-  },
-  {
-    key: "aguardando",
-    label: "Na oficina",
-    desc: "Recebido / Na fila",
-    icon: Clock,
-  },
-  {
-    key: "em_andamento",
-    label: "No box",
-    desc: "Em execução",
-    icon: Wrench,
-  },
-  {
-    key: "aguardando_processo",
-    label: "Aguardando",
-    desc: "Peça ou liberação",
-    icon: Clock,
-  },
-  {
-    key: "concluido",
-    label: "Concluído",
-    desc: "Pronto para retirada",
-    icon: CheckCircle2,
-  },
+  { key: "orcamento", label: "Orçamento" },
+  { key: "aprovado", label: "Aprovado" },
+  { key: "na_oficina", label: "Na oficina" },
+  { key: "execucao", label: "Execução" },
+  { key: "concluido", label: "Concluído" },
 ] as const;
 
 function getOsStepIndex(aprovacao: string, osStatus: string | null): number {
   if (aprovacao !== "aprovado") return 0;
   if (!osStatus) return 1;
   if (osStatus === "novo") return 2;
-  if (osStatus === "em_andamento") return 3;
-  if (osStatus === "aguardando") return 4;
-  if (osStatus === "concluido") return 5;
+  if (osStatus === "em_andamento" || osStatus === "aguardando") return 3;
+  if (osStatus === "concluido") return 4;
   return 1;
 }
 
@@ -152,7 +115,6 @@ function osStatusLabel(status: string): string {
 export function QuoteSheetClient({ token }: { token: string }) {
   const [data, setData] = useState<PublicQuoteData | null>(null);
   const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState<"approve" | "reject" | null>(null);
@@ -160,9 +122,16 @@ export function QuoteSheetClient({ token }: { token: string }) {
   const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
   const [dark, setDark] = useState(false);
 
-  // Sempre inicia no tema claro (branco) igual ao site principal
+  // Restaura a preferência de tema salva (padrão claro)
   useEffect(() => {
-    document.documentElement.classList.remove("dark");
+    try {
+      const saved = window.localStorage.getItem("benittes-quote-theme");
+      const isDark = saved === "dark";
+      setDark(isDark);
+      document.documentElement.classList.toggle("dark", isDark);
+    } catch {
+      document.documentElement.classList.remove("dark");
+    }
   }, []);
 
   const toggleTheme = (e: MouseEvent<HTMLButtonElement>) => {
@@ -177,6 +146,11 @@ export function QuoteSheetClient({ token }: { token: string }) {
     const applyTheme = () => {
       document.documentElement.classList.toggle("dark", nextDark);
       setDark(nextDark);
+      try {
+        window.localStorage.setItem("benittes-quote-theme", nextDark ? "dark" : "light");
+      } catch {
+        // ignore storage errors
+      }
     };
 
     const docWithTransition = document as Document & {
@@ -215,8 +189,7 @@ export function QuoteSheetClient({ token }: { token: string }) {
 
   const fetchQuote = useCallback(
     async (silent = false) => {
-      if (silent) setRefreshing(true);
-      else setLoading(true);
+      if (!silent) setLoading(true);
       try {
         const res = await fetch(`/api/public/quote/${encodeURIComponent(token)}`, {
           cache: "no-store",
@@ -240,7 +213,6 @@ export function QuoteSheetClient({ token }: { token: string }) {
         setError("Falha de conexão ao buscar atualização do orçamento.");
       } finally {
         setLoading(false);
-        setRefreshing(false);
       }
     },
     [token],
@@ -384,88 +356,52 @@ export function QuoteSheetClient({ token }: { token: string }) {
 
   return (
     <div
-      className={`admin-root ph-no-capture ${dark ? "dark" : "admin-login-light"}`}
+      className={`admin-root quote-sheet-root ph-no-capture ${dark ? "dark" : "admin-login-light"}`}
       style={{
         display: "block",
         minHeight: "100dvh",
-        background: "var(--admin-bg)",
-        color: "var(--admin-ink)",
       }}
     >
       <div
         className="admin-page"
         style={{
-          maxWidth: 1240,
+          maxWidth: 980,
           margin: "0 auto",
-          padding: "28px clamp(18px, 3vw, 48px) 64px",
+          padding: "24px clamp(16px, 3vw, 32px) 48px",
         }}
       >
-        {/* Cabeçalho largo com logo oficial e botão de tema */}
+        {/* Topbar limpa apenas com a logo e controles */}
         <header
           style={{
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            gap: 14,
-            flexWrap: "wrap",
+            gap: 12,
             marginBottom: 22,
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <div className="admin-workspace-logo" style={{ width: 40, height: 40 }}>
-              <img src="/benittes-logo.png" alt="Benittes Oficina Mecânica" />
-            </div>
-            <div>
-              <strong style={{ display: "block", fontSize: 16, lineHeight: 1.2 }}>
-                Benittes Oficina Mecânica
-              </strong>
-              <span style={{ fontSize: 12.5, color: "var(--admin-muted)" }}>
-                Ficha de Orçamento &amp; Acompanhamento
-              </span>
-            </div>
-          </div>
+          <img
+            src="/benittes-logo-transparent.png"
+            alt="Benittes Oficina Mecânica"
+            style={{
+              height: 44,
+              width: "auto",
+              objectFit: "contain",
+              display: "block",
+            }}
+          />
 
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            {whatsappHref && (
-              <a
-                href={whatsappHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="admin-secondary"
-                style={{
-                  height: 36,
-                  minHeight: 36,
-                  padding: "0 14px",
-                  fontSize: 12.5,
-                }}
-              >
-                <MessageCircle size={14} /> WhatsApp
-              </a>
-            )}
-            <button
-              type="button"
-              className="admin-secondary"
-              style={{
-                height: 36,
-                minHeight: 36,
-                padding: "0 14px",
-                fontSize: 12.5,
-              }}
-              onClick={() => void fetchQuote(true)}
-              disabled={refreshing}
-              title="Atualizar status"
-            >
-              <RefreshCw
-                size={13}
-                style={{
-                  animation: refreshing ? "spin 0.9s linear infinite" : undefined,
-                }}
-              />
-              Atualizar
-            </button>
             <button
               type="button"
               className="admin-icon-btn"
+              style={{
+                width: 34,
+                height: 34,
+                background: "var(--quote-card)",
+                borderColor: "var(--quote-line)",
+                color: "var(--quote-ink)",
+              }}
               onClick={toggleTheme}
               aria-label={dark ? "Ativar modo claro" : "Ativar modo escuro"}
               title={dark ? "Modo claro" : "Modo escuro"}
@@ -477,32 +413,48 @@ export function QuoteSheetClient({ token }: { token: string }) {
                 transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
                 style={{ display: "inline-flex" }}
               >
-                {dark ? <Sun size={16} /> : <Moon size={16} />}
+                {dark ? <Sun size={15} /> : <Moon size={15} />}
               </motion.span>
             </button>
           </div>
         </header>
 
         {loading ? (
-          <div className="admin-panel" style={{ padding: 26 }}>
+          <div className="quote-sheet-card" style={{ padding: 28 }}>
             <SkeletonBox height={26} width="35%" />
             <div style={{ height: 18 }} />
-            <SkeletonBox height={56} width="100%" />
+            <SkeletonBox height={64} width="100%" />
             <div style={{ height: 18 }} />
-            <SkeletonBox height={160} width="100%" />
+            <SkeletonBox height={180} width="100%" />
           </div>
         ) : error && !quote ? (
-          <div className="admin-panel" style={{ padding: 40, textAlign: "center" }}>
+          <div className="quote-sheet-card" style={{ padding: 40, textAlign: "center" }}>
             <XCircle size={32} style={{ color: "#ef4444", margin: "0 auto 10px" }} />
             <h2 style={{ fontSize: 18, fontWeight: 600, marginBottom: 6 }}>
               Ficha indisponível
             </h2>
-            <p style={{ color: "var(--admin-muted)", fontSize: 13.5 }}>{error}</p>
+            <p style={{ color: "var(--quote-muted)", fontSize: 13.5 }}>{error}</p>
           </div>
         ) : quote ? (
           <>
+            {/* Título principal limpo */}
+            <div style={{ marginBottom: 20 }}>
+              <h1
+                style={{
+                  fontSize: "clamp(24px, 3vw, 29px)",
+                  fontWeight: 700,
+                  letterSpacing: "-0.025em",
+                  lineHeight: 1.2,
+                  color: "var(--quote-ink)",
+                  margin: 0,
+                }}
+              >
+                {isApproved ? "Acompanhamento do serviço" : "Seu orçamento"}
+              </h1>
+            </div>
+
             {error && (
-              <p className="admin-form-error" style={{ marginBottom: 14 }}>
+              <p className="admin-form-error" style={{ marginBottom: 16 }}>
                 {error}
               </p>
             )}
@@ -513,17 +465,17 @@ export function QuoteSheetClient({ token }: { token: string }) {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0 }}
                   className="admin-form-success"
-                  style={{ marginBottom: 14 }}
+                  style={{ marginBottom: 16 }}
                 >
                   {actionMsg}
                 </motion.p>
               )}
             </AnimatePresence>
 
-            {/* Progresso Horizontal em largura total */}
+            {/* Card de Andamento Horizontal */}
             <section
-              className="admin-panel"
-              style={{ padding: "20px 24px", marginBottom: 18 }}
+              className="quote-sheet-card"
+              style={{ padding: "20px 24px 24px", marginBottom: 20 }}
             >
               <div
                 style={{
@@ -531,23 +483,30 @@ export function QuoteSheetClient({ token }: { token: string }) {
                   alignItems: "center",
                   justifyContent: "space-between",
                   gap: 10,
-                  marginBottom: 18,
+                  marginBottom: 22,
                   flexWrap: "wrap",
                 }}
               >
-                <h2 style={{ fontSize: 15, fontWeight: 600 }}>
+                <h2
+                  style={{
+                    fontSize: 15,
+                    fontWeight: 600,
+                    color: "var(--quote-ink)",
+                    margin: 0,
+                  }}
+                >
                   Andamento do serviço
                 </h2>
-                {!isRejected && (
-                  <motion.span
-                    key={OS_STEPS[currentStepIdx].key}
-                    initial={{ opacity: 0, y: 4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.25 }}
-                    style={{ fontSize: 13, fontWeight: 600, color: "var(--admin-orange)" }}
+                {!isRejected && workOrder?.status === "aguardando" && (
+                  <span
+                    style={{
+                      fontSize: 12.5,
+                      fontWeight: 600,
+                      color: "var(--quote-accent)",
+                    }}
                   >
-                    Etapa atual: {OS_STEPS[currentStepIdx].label}
-                  </motion.span>
+                    Aguardando peça ou liberação
+                  </span>
                 )}
               </div>
 
@@ -555,8 +514,8 @@ export function QuoteSheetClient({ token }: { token: string }) {
                 <div
                   style={{
                     padding: "14px 16px",
-                    borderRadius: 6,
-                    border: "1px solid rgba(239, 68, 68, 0.3)",
+                    borderRadius: 10,
+                    border: "1px solid rgba(239, 68, 68, 0.28)",
                     background: "rgba(239, 68, 68, 0.06)",
                     fontSize: 13.5,
                   }}
@@ -564,7 +523,7 @@ export function QuoteSheetClient({ token }: { token: string }) {
                   <strong>Orçamento recusado</strong>
                   {quote.recusado_em ? ` em ${dateText(quote.recusado_em)}` : ""}.
                   {quote.motivo_recusa && (
-                    <p style={{ marginTop: 6, color: "var(--admin-muted)" }}>
+                    <p style={{ marginTop: 6, color: "var(--quote-muted)", marginBottom: 0 }}>
                       Motivo informado: {quote.motivo_recusa}
                     </p>
                   )}
@@ -575,12 +534,12 @@ export function QuoteSheetClient({ token }: { token: string }) {
                     className="quote-stepper-track"
                     style={{
                       position: "absolute",
-                      top: 19,
+                      top: 20,
                       left: "10%",
                       right: "10%",
                       height: 3,
                       borderRadius: 999,
-                      background: "var(--admin-line)",
+                      background: "var(--quote-step-idle)",
                       zIndex: 0,
                       overflow: "hidden",
                     }}
@@ -595,21 +554,26 @@ export function QuoteSheetClient({ token }: { token: string }) {
                         background:
                           currentStepIdx === OS_STEPS.length - 1
                             ? "#16a34a"
-                            : "var(--admin-orange)",
+                            : "var(--quote-accent)",
                       }}
                     />
                   </div>
 
                   <div className="quote-stepper">
                     {OS_STEPS.map((step, idx) => {
-                      const Icon = step.icon;
-                      const done = idx <= currentStepIdx;
+                      const isCompleted = idx < currentStepIdx || (idx === OS_STEPS.length - 1 && currentStepIdx === OS_STEPS.length - 1);
                       const isCurrent = idx === currentStepIdx;
+                      const isActiveOrDone = idx <= currentStepIdx;
+                      const stepBg =
+                        currentStepIdx === OS_STEPS.length - 1
+                          ? "#16a34a"
+                          : isActiveOrDone
+                            ? "var(--quote-accent)"
+                            : "var(--quote-step-idle)";
+
                       return (
-                        <motion.div
+                        <div
                           key={step.key}
-                          animate={{ opacity: done ? 1 : 0.45 }}
-                          transition={{ duration: 0.3 }}
                           style={{
                             position: "relative",
                             zIndex: 1,
@@ -617,56 +581,54 @@ export function QuoteSheetClient({ token }: { token: string }) {
                             flexDirection: "column",
                             alignItems: "center",
                             textAlign: "center",
-                            gap: 8,
+                            gap: 10,
                             padding: "0 4px",
                           }}
                         >
                           <motion.div
-                            animate={{ scale: isCurrent ? 1.12 : 1 }}
+                            animate={{ scale: isCurrent ? 1.06 : 1 }}
                             transition={{
                               type: "spring",
                               stiffness: 360,
-                              damping: 24,
+                              damping: 26,
                             }}
                             style={{
-                              width: 38,
-                              height: 38,
+                              width: 40,
+                              height: 40,
                               borderRadius: 999,
                               display: "grid",
                               placeItems: "center",
-                              background: "var(--admin-card)",
-                              color: isCurrent
-                                ? "var(--admin-orange)"
-                                : done
-                                  ? "#16a34a"
-                                  : "var(--admin-muted)",
-                              border: isCurrent
-                                ? "1.5px solid var(--admin-orange)"
-                                : done
-                                  ? "1.5px solid #16a34a"
-                                  : "1px solid var(--admin-line)",
+                              background: stepBg,
+                              color: isActiveOrDone
+                                ? "#ffffff"
+                                : "var(--quote-step-idle-ink)",
+                              fontSize: 15,
+                              fontWeight: 600,
+                              boxShadow: isCurrent
+                                ? "0 0 0 4px var(--quote-card)"
+                                : "0 0 0 3px var(--quote-card)",
                             }}
                           >
-                            <Icon size={16} />
+                            {isCompleted ? <Check size={17} strokeWidth={2.5} /> : idx + 1}
                           </motion.div>
 
-                          <div>
-                            <div
-                              style={{
-                                fontSize: 13,
-                                fontWeight: isCurrent ? 700 : 600,
-                                color: isCurrent
-                                  ? "var(--admin-orange)"
-                                  : "var(--admin-ink)",
-                              }}
-                            >
-                              {step.label}
-                            </div>
-                            <div style={{ fontSize: 11.5, color: "var(--admin-muted)" }}>
-                              {step.desc}
-                            </div>
+                          <div
+                            style={{
+                              fontSize: 13.5,
+                              fontWeight: isCurrent ? 600 : 500,
+                              color: isCurrent
+                                ? currentStepIdx === OS_STEPS.length - 1
+                                  ? "#16a34a"
+                                  : "var(--quote-accent)"
+                                : isActiveOrDone
+                                  ? "var(--quote-ink)"
+                                  : "var(--quote-muted)",
+                              lineHeight: 1.25,
+                            }}
+                          >
+                            {step.label}
                           </div>
-                        </motion.div>
+                        </div>
                       );
                     })}
                   </div>
@@ -674,33 +636,17 @@ export function QuoteSheetClient({ token }: { token: string }) {
               )}
             </section>
 
-            {/* Grade larga 2 colunas no desktop */}
+            {/* Grade 2 colunas */}
             <div className="quote-sheet-grid">
               {/* Coluna esquerda: Detalhes do orçamento */}
-              <section className="admin-panel" style={{ padding: 24 }}>
+              <section className="quote-sheet-card" style={{ padding: 24 }}>
                 <div
                   style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "flex-start",
-                    flexWrap: "wrap",
-                    gap: 14,
                     paddingBottom: 18,
-                    borderBottom: "1px solid var(--admin-line)",
+                    borderBottom: "1px solid var(--quote-line)",
                   }}
                 >
-                  <div style={{ minWidth: 0 }}>
-                    <h1
-                      style={{
-                        fontSize: "clamp(22px, 2.5vw, 28px)",
-                        fontWeight: 600,
-                        letterSpacing: "-0.02em",
-                        lineHeight: 1.2,
-                        marginBottom: 10,
-                      }}
-                    >
-                      {quote.title}
-                    </h1>
+                  <div style={{ marginBottom: 10 }}>
                     <AdminStatusBadge
                       status={
                         isApproved
@@ -720,51 +666,42 @@ export function QuoteSheetClient({ token }: { token: string }) {
                       }
                     />
                   </div>
-
-                  <div style={{ textAlign: "right" }}>
-                    <span
-                      style={{
-                        display: "block",
-                        fontSize: 11,
-                        fontWeight: 600,
-                        textTransform: "uppercase",
-                        letterSpacing: "0.04em",
-                        color: "var(--admin-muted)",
-                      }}
-                    >
-                      Total
-                    </span>
-                    <strong
-                      style={{
-                        fontSize: 28,
-                        fontWeight: 700,
-                        letterSpacing: "-0.02em",
-                      }}
-                    >
-                      {displayedTotal === null ? "A definir" : money(displayedTotal)}
-                    </strong>
-                  </div>
+                  <h2
+                    style={{
+                      fontSize: "clamp(18px, 2.2vw, 21px)",
+                      fontWeight: 700,
+                      letterSpacing: "-0.015em",
+                      lineHeight: 1.3,
+                      color: "var(--quote-ink)",
+                      margin: 0,
+                    }}
+                  >
+                    {quote.title}
+                  </h2>
                 </div>
 
+                {/* Cliente / Veículo / Validade */}
                 <div
                   style={{
                     display: "grid",
-                    gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
                     gap: 16,
                     padding: "18px 0",
+                    borderBottom: "1px solid var(--quote-line)",
                   }}
                 >
                   <div>
                     <span
                       style={{
                         display: "block",
-                        fontSize: 12,
-                        color: "var(--admin-muted)",
+                        fontSize: 12.5,
+                        color: "var(--quote-muted)",
+                        marginBottom: 2,
                       }}
                     >
                       Cliente
                     </span>
-                    <strong style={{ fontSize: 14.5, fontWeight: 600 }}>
+                    <strong style={{ fontSize: 14.5, fontWeight: 600, color: "var(--quote-ink)" }}>
                       {quote.customer_name || "Não informado"}
                     </strong>
                   </div>
@@ -773,59 +710,67 @@ export function QuoteSheetClient({ token }: { token: string }) {
                     <span
                       style={{
                         display: "block",
-                        fontSize: 12,
-                        color: "var(--admin-muted)",
+                        fontSize: 12.5,
+                        color: "var(--quote-muted)",
+                        marginBottom: 2,
                       }}
                     >
                       Veículo
                     </span>
-                    <strong style={{ fontSize: 14.5, fontWeight: 600 }}>
+                    <strong style={{ fontSize: 14.5, fontWeight: 600, color: "var(--quote-ink)" }}>
                       {vehicleSummary}
                     </strong>
                   </div>
 
-                  <div>
-                    <span
-                      style={{
-                        display: "block",
-                        fontSize: 12,
-                        color: "var(--admin-muted)",
-                      }}
-                    >
-                      Validade
-                    </span>
-                    <strong style={{ fontSize: 14.5, fontWeight: 600 }}>
-                      {dateText(quote.valid_until)}
-                    </strong>
-                  </div>
+                  {quote.valid_until && (
+                    <div>
+                      <span
+                        style={{
+                          display: "block",
+                          fontSize: 12.5,
+                          color: "var(--quote-muted)",
+                          marginBottom: 2,
+                        }}
+                      >
+                        Validade
+                      </span>
+                      <strong style={{ fontSize: 14.5, fontWeight: 600, color: "var(--quote-ink)" }}>
+                        {dateText(quote.valid_until)}
+                      </strong>
+                    </div>
+                  )}
                 </div>
 
+                {/* Serviços e peças */}
                 <div
                   style={{
-                    border: "1px solid var(--admin-line)",
-                    borderRadius: 6,
-                    padding: "14px 16px",
-                    background: "var(--admin-soft)",
+                    padding: "18px 0",
+                    borderBottom: "1px solid var(--quote-line)",
                   }}
                 >
                   <span
                     style={{
                       display: "block",
-                      fontSize: 12,
+                      fontSize: 13.5,
                       fontWeight: 600,
-                      color: "var(--admin-muted)",
-                      marginBottom: 6,
+                      color: "var(--quote-ink)",
+                      marginBottom: 12,
                     }}
                   >
                     Serviços e peças
                   </span>
+
                   {quote.items && quote.items.length > 0 ? (
-                    <div style={{ display: "grid", gap: 8, marginBottom: quote.description ? 12 : 0 }}>
+                    <div style={{ display: "grid", gap: 10, marginBottom: quote.description ? 14 : 0 }}>
                       {quote.items.map((item) => {
                         const checked = isPending
                           ? selectedItemIds.includes(item.id)
                           : item.approved !== false;
                         const itemTotal = Math.max(1, item.qty) * Math.max(0, item.unit_price);
+                        const showSubtitle =
+                          item.qty > 1 ||
+                          (!isPending && item.approved === false);
+
                         return (
                           <label
                             key={item.id}
@@ -833,13 +778,9 @@ export function QuoteSheetClient({ token }: { token: string }) {
                               display: "flex",
                               alignItems: "center",
                               justifyContent: "space-between",
-                              gap: 10,
-                              padding: "8px 10px",
-                              borderRadius: 6,
-                              border: "1px solid var(--admin-line)",
-                              background: "var(--admin-card)",
-                              cursor: isPending ? "pointer" : "default",
-                              opacity: checked ? 1 : 0.55,
+                              gap: 12,
+                              cursor: isPending && quote.permitir_aprovacao_parcial !== false ? "pointer" : "default",
+                              opacity: checked ? 1 : 0.48,
                             }}
                           >
                             <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
@@ -856,61 +797,60 @@ export function QuoteSheetClient({ token }: { token: string }) {
                                 />
                               )}
                               <div style={{ minWidth: 0 }}>
-                                <div style={{ fontSize: 13.5, fontWeight: 600 }}>
+                                <div style={{ fontSize: 14, fontWeight: 500, color: "var(--quote-ink)" }}>
                                   {item.name}
                                 </div>
-                                <div style={{ fontSize: 11.5, color: "var(--admin-muted)" }}>
-                                  {item.type === "peca" ? "Peça" : "Serviço"} · Qtd: {item.qty}
-                                  {!isPending && (item.approved === false ? " · Não aprovado" : " · Aprovado")}
-                                </div>
+                                {showSubtitle && (
+                                  <div style={{ fontSize: 12, color: "var(--quote-muted)" }}>
+                                    {item.type === "peca" ? "Peça" : "Serviço"}
+                                    {item.qty > 1 ? ` · Qtd: ${item.qty}` : ""}
+                                    {!isPending && item.approved === false ? " · Não aprovado" : ""}
+                                  </div>
+                                )}
                               </div>
                             </div>
-                            <strong style={{ fontSize: 13.5, flexShrink: 0 }}>
-                              {item.unit_price > 0 ? money(itemTotal) : "Valor em definição"}
+                            <strong
+                              style={{
+                                fontSize: 14,
+                                fontWeight: 600,
+                                color: "var(--quote-ink)",
+                                flexShrink: 0,
+                              }}
+                            >
+                              {item.unit_price > 0 ? money(itemTotal) : "A definir"}
                             </strong>
                           </label>
                         );
                       })}
-                      {isPending && (
-                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, paddingTop: 4 }}>
-                          <span style={{ color: "var(--admin-muted)" }}>
-                            {quote.permitir_aprovacao_parcial === false ? "Total do orçamento:" : `Total selecionado (${displayedItems.length}/${quote.items.length} itens):`}
-                          </span>
-                          <strong>
-                            {displayedItems.length === 0
-                              ? "Selecione um item"
-                              : selectedItemsHavePendingPrice
-                                ? "A definir"
-                                : money(displayedTotal ?? 0)}
-                          </strong>
-                        </div>
-                      )}
+
                       {isPending && selectedItemsHavePendingPrice && (
-                        <p style={{ margin: "2px 0 0", color: "var(--admin-muted)", fontSize: 12 }}>
+                        <p style={{ margin: "4px 0 0", color: "var(--quote-muted)", fontSize: 12 }}>
                           A oficina ainda está confirmando o valor deste item. Você pode aprovar os itens com valor confirmado e pedir a atualização dos demais.
                         </p>
                       )}
                     </div>
                   ) : null}
+
                   {quote.description && (
                     <p
                       style={{
                         fontSize: 14,
                         lineHeight: 1.6,
                         whiteSpace: "pre-wrap",
-                        color: "var(--admin-ink)",
+                        color: "var(--quote-ink)",
                         margin: 0,
                       }}
                     >
                       {quote.description}
                     </p>
                   )}
+
                   {!quote.description && (!quote.items || quote.items.length === 0) && (
                     <p
                       style={{
                         fontSize: 14,
                         lineHeight: 1.6,
-                        color: "var(--admin-ink)",
+                        color: "var(--quote-muted)",
                         margin: 0,
                       }}
                     >
@@ -918,123 +858,235 @@ export function QuoteSheetClient({ token }: { token: string }) {
                     </p>
                   )}
                 </div>
+
+                {/* Total na base do card */}
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "baseline",
+                    justifyContent: "space-between",
+                    gap: 12,
+                    paddingTop: 18,
+                  }}
+                >
+                  <span style={{ fontSize: 14.5, fontWeight: 500, color: "var(--quote-muted)" }}>
+                    {isPending && quote.items && quote.items.length > 0 && quote.permitir_aprovacao_parcial !== false
+                      ? `Total (${displayedItems.length}/${quote.items.length} itens)`
+                      : "Total"}
+                  </span>
+                  <strong
+                    style={{
+                      fontSize: 22,
+                      fontWeight: 700,
+                      letterSpacing: "-0.02em",
+                      color: "var(--quote-ink)",
+                    }}
+                  >
+                    {displayedTotal === null ? "A definir" : money(displayedTotal)}
+                  </strong>
+                </div>
               </section>
 
-              {/* Coluna direita: Decisão ou Diagnóstico/Observações */}
+              {/* Coluna direita: Aprovação ou Informações da OS */}
               <div style={{ display: "grid", gap: 16 }}>
-                {isPending ? (
-                  <section className="admin-panel" style={{ padding: 24 }}>
-                    <h2 style={{ fontSize: 16, fontWeight: 600, marginBottom: 14 }}>
-                      Aprovar orçamento
-                    </h2>
-
-                    <div className="admin-field" style={{ marginBottom: 16 }}>
-                      <label htmlFor="quote-client-note">
-                        Observação (opcional)
-                      </label>
-                      <textarea
-                        id="quote-client-note"
-                        className="admin-textarea"
-                        rows={1}
-                        placeholder="Ex.: Pode prosseguir, busco no final da tarde..."
-                        value={note}
-                        onChange={(e) => setNote(e.target.value)}
-                        disabled={submitting !== null}
+                <section className="quote-sheet-card" style={{ padding: 24 }}>
+                  {isPending ? (
+                    <>
+                      <h2
                         style={{
-                          minHeight: 48,
-                          padding: "13px 14px",
-                          lineHeight: 1.45,
-                          resize: "vertical",
+                          fontSize: 16,
+                          fontWeight: 700,
+                          color: "var(--quote-ink)",
+                          margin: "0 0 8px",
                         }}
-                      />
-                    </div>
-
-                    <div style={{ display: "grid", gap: 10 }}>
-                      <button
-                        type="button"
-                        className="admin-primary"
-                        style={{ width: "100%", justifyContent: "center" }}
-                        disabled={submitting !== null || !canApprove}
-                        onClick={() => void handleDecision("approve")}
                       >
-                        <CheckCircle2 size={16} />
-                        {submitting === "approve" ? "Aprovando..." : "Aprovar Orçamento"}
-                      </button>
-
-                      <button
-                        type="button"
-                        className="admin-secondary"
+                        Aprovação
+                      </h2>
+                      <span
                         style={{
-                          width: "100%",
-                          justifyContent: "center",
-                          color: "#dc2626",
+                          display: "block",
+                          fontSize: 13,
+                          color: "var(--quote-muted)",
+                          marginBottom: 4,
                         }}
-                        disabled={submitting !== null}
-                        onClick={() => void handleDecision("reject")}
                       >
-                        <XCircle size={15} />
-                        {submitting === "reject" ? "Registrando..." : "Recusar"}
-                      </button>
-                    </div>
-                  </section>
-                ) : (
-                  <section className="admin-panel" style={{ padding: 24 }}>
-                    <h2 style={{ fontSize: 16, fontWeight: 600, marginBottom: 12 }}>
-                      Informações da OS
-                    </h2>
-                    <div style={{ display: "grid", gap: 10, fontSize: 13.5 }}>
-                      {quote.aprovado_em && (
-                        <div>
-                          <span style={{ color: "var(--admin-muted)" }}>
-                            Aprovado em:{" "}
-                          </span>
-                          <strong>{dateText(quote.aprovado_em)}</strong>
-                        </div>
-                      )}
-                      {workOrder?.diagnosis && (
-                        <div
+                        Valor total
+                      </span>
+                      <div
+                        style={{
+                          fontSize: 26,
+                          fontWeight: 700,
+                          letterSpacing: "-0.02em",
+                          color: "var(--quote-ink)",
+                          marginBottom: 16,
+                        }}
+                      >
+                        {displayedTotal === null ? "A definir" : money(displayedTotal)}
+                      </div>
+
+                      <div style={{ marginBottom: 14 }}>
+                        <textarea
+                          id="quote-client-note"
+                          className="admin-textarea"
+                          rows={2}
+                          placeholder="Observação..."
+                          aria-label="Observação"
+                          value={note}
+                          onChange={(e) => setNote(e.target.value)}
+                          disabled={submitting !== null}
                           style={{
+                            width: "100%",
+                            minHeight: 68,
                             padding: "10px 12px",
-                            borderRadius: 6,
-                            border: "1px solid var(--admin-line)",
-                            background: "var(--admin-soft)",
+                            borderRadius: 8,
+                            border: "1px solid var(--quote-line)",
+                            background: "var(--quote-card)",
+                            color: "var(--quote-ink)",
+                            fontSize: 13.5,
+                            lineHeight: 1.45,
+                            resize: "vertical",
                           }}
+                        />
+                      </div>
+
+                      <div style={{ display: "grid", gap: 6 }}>
+                        <button
+                          type="button"
+                          className="quote-sheet-primary"
+                          disabled={submitting !== null || !canApprove}
+                          onClick={() => void handleDecision("approve")}
                         >
-                          <strong style={{ display: "block", marginBottom: 4 }}>
-                            Diagnóstico técnico
-                          </strong>
-                          <span style={{ color: "var(--admin-muted)" }}>
-                            {workOrder.diagnosis}
-                          </span>
-                        </div>
-                      )}
-                      {quote.observacao_cliente && (
-                        <div
-                          style={{
-                            padding: "10px 12px",
-                            borderRadius: 6,
-                            border: "1px solid var(--admin-line)",
-                            background: "var(--admin-soft)",
-                          }}
+                          {submitting === "approve" ? "Aprovando..." : "Aprovar orçamento"}
+                        </button>
+
+                        <button
+                          type="button"
+                          className="quote-sheet-reject"
+                          disabled={submitting !== null}
+                          onClick={() => void handleDecision("reject")}
                         >
-                          <strong style={{ display: "block", marginBottom: 4 }}>
-                            Sua observação
-                          </strong>
-                          <span style={{ color: "var(--admin-muted)" }}>
-                            {quote.observacao_cliente}
-                          </span>
-                        </div>
-                      )}
-                      {!workOrder?.diagnosis && !quote.observacao_cliente && (
-                        <p style={{ color: "var(--admin-muted)", margin: 0 }}>
-                          Qualquer atualização da oficina aparece automaticamente aqui nesta página.
-                        </p>
-                      )}
+                          {submitting === "reject" ? "Registrando..." : "Recusar"}
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <h2
+                        style={{
+                          fontSize: 16,
+                          fontWeight: 700,
+                          color: "var(--quote-ink)",
+                          margin: "0 0 12px",
+                        }}
+                      >
+                        Informações da OS
+                      </h2>
+                      <div style={{ display: "grid", gap: 10, fontSize: 13.5 }}>
+                        {quote.aprovado_em && (
+                          <div>
+                            <span style={{ color: "var(--quote-muted)" }}>
+                              Aprovado em:{" "}
+                            </span>
+                            <strong style={{ color: "var(--quote-ink)" }}>
+                              {dateText(quote.aprovado_em)}
+                            </strong>
+                          </div>
+                        )}
+                        {workOrder?.diagnosis && (
+                          <div
+                            style={{
+                              padding: "10px 12px",
+                              borderRadius: 8,
+                              border: "1px solid var(--quote-line)",
+                              background: "var(--quote-soft)",
+                            }}
+                          >
+                            <strong style={{ display: "block", marginBottom: 4, color: "var(--quote-ink)" }}>
+                              Diagnóstico técnico
+                            </strong>
+                            <span style={{ color: "var(--quote-muted)" }}>
+                              {workOrder.diagnosis}
+                            </span>
+                          </div>
+                        )}
+                        {quote.observacao_cliente && (
+                          <div
+                            style={{
+                              padding: "10px 12px",
+                              borderRadius: 8,
+                              border: "1px solid var(--quote-line)",
+                              background: "var(--quote-soft)",
+                            }}
+                          >
+                            <strong style={{ display: "block", marginBottom: 4, color: "var(--quote-ink)" }}>
+                              Sua observação
+                            </strong>
+                            <span style={{ color: "var(--quote-muted)" }}>
+                              {quote.observacao_cliente}
+                            </span>
+                          </div>
+                        )}
+                        {!workOrder?.diagnosis && !quote.observacao_cliente && (
+                          <p style={{ color: "var(--quote-muted)", margin: 0, lineHeight: 1.5 }}>
+                            Qualquer atualização da oficina aparece automaticamente aqui nesta página.
+                          </p>
+                        )}
+                      </div>
+                    </>
+                  )}
+
+                  {whatsappHref && (
+                    <div
+                      style={{
+                        marginTop: 18,
+                        paddingTop: 16,
+                        borderTop: "1px solid var(--quote-line)",
+                      }}
+                    >
+                      <div
+                        style={{
+                          fontSize: 13.5,
+                          fontWeight: 600,
+                          color: "var(--quote-ink)",
+                          marginBottom: 4,
+                        }}
+                      >
+                        Precisa de ajuda?
+                      </div>
+                      <a
+                        href={whatsappHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{
+                          fontSize: 13.5,
+                          fontWeight: 500,
+                          color: "var(--quote-accent)",
+                          textDecoration: "none",
+                        }}
+                      >
+                        Fale com a oficina
+                      </a>
                     </div>
-                  </section>
-                )}
+                  )}
+                </section>
               </div>
             </div>
+
+            {/* Rodapé discreto */}
+            <footer
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 6,
+                marginTop: 28,
+                fontSize: 12.5,
+                color: "var(--quote-muted)",
+              }}
+            >
+              <CheckCircle2 size={14} />
+              <span>{data?.workshop.name || "Benittes Oficina Mecânica"}</span>
+            </footer>
           </>
         ) : null}
       </div>

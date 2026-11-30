@@ -1,5 +1,6 @@
 const _origInfo = console.info;
 const _origWarn = console.warn;
+const _origError = console.error;
 
 console.info = function (...args) {
   if (
@@ -25,6 +26,18 @@ console.warn = function (...args) {
     return;
   }
   _origWarn.apply(console, args);
+};
+
+console.error = function (...args) {
+  if (
+    typeof args[0] === 'string' &&
+    (args[0].includes('Failed to decrypt message with any known session') ||
+      args[0].includes('Session error:Error: Bad MAC') ||
+      args[0].includes('Session error: Error: Bad MAC'))
+  ) {
+    return;
+  }
+  _origError.apply(console, args);
 };
 
 import { initWhatsApp, stopWhatsAppSocket } from './src/whatsapp.js';
@@ -57,7 +70,7 @@ import {
 } from './src/terminal.js';
 import {
   isLid,
-  resolverLidParaTelefone,
+  resolverLidParaTelefoneAsync,
   registrarMapeamentoLid,
   normalizarTelefoneBR,
 } from './src/phone-utils.js';
@@ -187,7 +200,7 @@ async function startBot() {
               });
             }
           } else {
-            telefone = (await resolverLidParaTelefone(jid)) || '';
+            telefone = (await resolverLidParaTelefoneAsync(jid, message.pushName || '')) || '';
           }
         } else {
           telefone = normalizarTelefoneBR(String(jid).split('@')[0].split(':')[0]);
@@ -277,6 +290,8 @@ async function startBot() {
           logSuccess('WhatsApp', `Conectado (${phone || 'OK'})`);
           iniciarProcessadorOutbox(socket);
         } else if (update?.connection === 'close') {
+          currentSocket = null;
+          iniciarProcessadorOutbox(null);
           updateStatus('whatsapp', 'Desconectado');
         }
       },

@@ -8,7 +8,12 @@ import { isSafeWhatsAppJid, sanitizeSearchTerm, sanitizeUntrustedText } from './
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const authPath = path.resolve(__dirname, '../auth_info_baileys');
+// Use the same persistent auth directory as whatsapp.js. Otherwise LID JID
+// selection silently checks an empty local folder when the bot is hosted with
+// WHATSAPP_AUTH_DIR, and sends through the wrong identifier after restart.
+const authPath = process.env.WHATSAPP_AUTH_DIR
+  ? path.resolve(process.env.WHATSAPP_AUTH_DIR)
+  : path.resolve(__dirname, '../auth_info_baileys');
 
 // Cliente Supabase dedicado para operações seguras de mapeamento
 const supabase = (config.supabaseUrl && config.supabaseServiceRoleKey)
@@ -424,38 +429,7 @@ export async function resolverLidParaTelefoneAsync(lidOrJid, pushName = '') {
         return p;
       }
 
-      // 2. Se tem nome visível, busca se o cliente já está cadastrado
-      const safePushName = sanitizeSearchTerm(pushName, 80);
-      if (safePushName && safePushName !== 'Cliente' && safePushName !== 'Contato') {
-        const { data: client } = await supabase
-          .from('clients')
-          .select('phone')
-          .ilike('full_name', `%${safePushName}%`)
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (client?.phone) {
-          const p = String(client.phone).replace(/\D/g, '');
-          registrarMapeamentoLid({ lid: cleanLid, phone: p, name: pushName });
-          return p;
-        }
-
-        // 3. Busca em agendamentos
-        const { data: apt } = await supabase
-          .from('appointments')
-          .select('contact_phone')
-          .ilike('customer_name', `%${safePushName}%`)
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (apt?.contact_phone) {
-          const p = String(apt.contact_phone).replace(/\D/g, '');
-          registrarMapeamentoLid({ lid: cleanLid, phone: p, name: pushName });
-          return p;
-        }
-      }
+      // Nome de perfil não comprova vínculo entre LID e telefone.
     } catch {}
   }
 
@@ -482,114 +456,38 @@ export function hasExistingSession(cleanDigits) {
  * @returns {Promise<string|null>} JID oficial validado ou null
  */
 export async function resolverJidWhatsApp(sock, telefoneRaw) {
-  const rawStr = String(telefoneRaw || '').trim();
-  if (!rawStr) return null;
-
-  // 1. Se já for JID no formato @lid
-  if (rawStr.endsWith('@lid')) {
-    return isSafeWhatsAppJid(rawStr) ? rawStr : null;
-  }
-
-  // Se já for JID @s.whatsapp.net, verifica se este contato na verdade usa LID ativo
-  if (rawStr.endsWith('@s.whatsapp.net')) {
-    if (!isSafeWhatsAppJid(rawStr)) return null;
-    const pDigits = rawStr.split('@')[0].split(':')[0].replace(/\D/g, '');
-    const mappedLid = resolverTelefoneParaLid(pDigits) || await resolverTelefoneParaLidAsync(pDigits);
-    if (mappedLid && hasExistingSession(mappedLid)) {
-      return `${mappedLid}@lid`;
-    }
-    return `${rawStr.split('@')[0].split(':')[0]}@s.whatsapp.net`;
-  }
-
-  const digits = rawStr.replace(/\D/g, '');
-  if (!digits || digits.length < 8) return null;
-
-  // 2. Se for um LID puro identificado (14+ dígitos sem 55)
-  if (isLid(digits)) {
-    return `${digits}@lid`;
-  }
-
-  // 3. Se for telefone, verifica PRIMEIRO se possui um LID mapeado com sessão ativa
-  let mappedLid = resolverTelefoneParaLid(digits);
-  if (!mappedLid) {
-    mappedLid = await resolverTelefoneParaLidAsync(digits);
-  }
-
-  if (mappedLid) {
-    if (hasExistingSession(mappedLid)) {
-      return `${mappedLid}@lid`;
+  const raw = String(telefoneRaw || '').trim();
+  if (!raw) return null;
+  if (raw.endsWith('@lid')) return isSafeWhatsAppJid(raw) ? raw : null;
+  if (raw.includes('@') && !isSafeWhatsAppJid(raw)) return null;
+  const digits = raw.split('@')[0].split(':')[0].replace(/\D/g, '');
+  const phone = normalizarTelefoneBR(digits);
+  if (!/^55\d{10,11}$/.test(phone)) return null;
+  // Um arquivo Signal pode pertencer a um aparelho antigo. A presença dele
+  // não valida o destinatário e nunca deve selecionar PN/LID ou o nono dígito.
+  const candidates = obterVariacoesTelefone(phone)
+    .filter((value) => /^55\d{10,11}$/.test(value))
+    .map((value) => `${value}@s.whatsapp.net`);
+  if (!sock || typeof sock.onWhatsApp !== 'function') return null;
+  const results = await Promise.all(candidates.map((jid) => sock.onWhatsApp(jid)));
+  for (const result of results) {
+    const match = result?.find((entry) => entry.exists && isSafeWhatsAppJid(entry.jid));
+    if (match) {
+      if (match.lid && isSafeWhatsAppJid(match.lid)) {
+        const matchedPhone = String(match.jid).split('@')[0].split(':')[0].replace(/\D/g, '') || phone;
+        void registrarMapeamentoLid({ lid: match.lid, phone: matchedPhone }).catch(() => {});
+        return match.lid;
+      }
+      const cachedLid = await resolverTelefoneParaLidAsync(match.jid);
+      if (cachedLid) {
+        const lidJid = `${cachedLid}@lid`;
+        if (isSafeWhatsAppJid(lidJid)) return lidJid;
+      }
+      return match.jid;
     }
   }
-
-  // 4. Tratamento para números de telefone brasileiro (@s.whatsapp.net)
-  const withCountry = digits.startsWith('55') ? digits : `55${digits}`;
-  const ddi = withCountry.slice(0, 2);
-  const rest = withCountry.slice(2);
-
-  if (ddi === '55') {
-    let sem9Digits = '';
-    let com9Digits = '';
-
-    if (rest.length === 11 && rest[2] === '9') {
-      // Ex: 51 9 8974-1970 -> 555189741970
-      sem9Digits = `55${rest.slice(0, 2)}${rest.slice(3)}`;
-      com9Digits = `55${rest}`;
-    } else if (rest.length === 10) {
-      // Ex: 51 8974-1970 -> 5551989741970
-      sem9Digits = `55${rest}`;
-      com9Digits = `55${rest.slice(0, 2)}9${rest.slice(2)}`;
-    }
-
-    if (sem9Digits && com9Digits) {
-      const sem9 = `${sem9Digits}@s.whatsapp.net`;
-      const com9 = `${com9Digits}@s.whatsapp.net`;
-
-      // 1. REGRA CRÍTICA: Se já existe sessão criptográfica salva no disco para o número, USE-A!
-      if (hasExistingSession(sem9Digits)) {
-        return sem9;
-      }
-      if (hasExistingSession(com9Digits)) {
-        return com9;
-      }
-
-      // Se há um LID mapeado (mesmo que sem arquivo nomeado com prefixo exato), usa o LID
-      if (mappedLid) {
-        return `${mappedLid}@lid`;
-      }
-
-      // Se não há sessão prévia no disco, consulta a API do Baileys
-      if (sock && typeof sock.onWhatsApp === 'function') {
-        try {
-          // As duas variações são independentes. Consultá-las juntas evita
-          // duas viagens sequenciais à rede quando o primeiro número não existe.
-          const [checkSem9Result, checkCom9Result] = await Promise.allSettled([
-            sock.onWhatsApp(sem9),
-            sock.onWhatsApp(com9),
-          ]);
-          const checkSem9 = checkSem9Result.status === 'fulfilled' ? checkSem9Result.value : null;
-          const checkCom9 = checkCom9Result.status === 'fulfilled' ? checkCom9Result.value : null;
-          if (checkSem9?.[0]?.exists) {
-            const jidSem9 = checkSem9[0].jid || sem9;
-            if (isSafeWhatsAppJid(jidSem9)) return jidSem9;
-          }
-          if (checkCom9?.[0]?.exists) {
-            const jidCom9 = checkCom9[0].jid || com9;
-            if (isSafeWhatsAppJid(jidCom9)) return jidCom9;
-          }
-        } catch {}
-      }
-
-      return sem9;
-    }
-  }
-
-  if (mappedLid) {
-    return `${mappedLid}@lid`;
-  }
-
-  return `${withCountry}@s.whatsapp.net`;
+  return null;
 }
-
 export function normalizarTelefoneBR(raw) {
   const digits = String(raw || '').replace(/\D/g, '');
   if (digits.length < 10) return '';

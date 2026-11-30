@@ -365,6 +365,7 @@ export async function responderOrcamento({ decisao, placa = '', servico = '', mo
   const { data: rows, error } = await supabase.from('quotes')
     .select('id,reference,phone,vehicle_plate,total,status,details,valid_until,customer_name,client_id,vehicle_id,created_by,notes')
     .eq('status', 'aguardando')
+    .in('phone', obterVariacoesTelefone(phone))
     .order('created_at', { ascending: false })
     .limit(500);
   if (error) {
@@ -679,7 +680,7 @@ export async function verificarOficinaFechadaAgora() {
           const startMin = minutosDoDia(dayCfg.start);
           const endMin = minutosDoDia(dayCfg.end);
           if (startMin === null || endMin === null || startMin >= endMin) {
-            logWarn('Horário', `Expediente inválido para ${dayKey}; resposta da IA bloqueada.`);
+            logWarn('Horário', `Expediente inválido para ${dayCfg.key || keyOrder[saoPauloWeekday]}; resposta da IA bloqueada.`);
             return { fechada: false, indisponivel: true };
           }
           if (nowMin < startMin || nowMin >= endMin) {
@@ -699,7 +700,7 @@ export async function verificarOficinaFechadaAgora() {
             minutosDoDia(dayCfg.breakStart) < startMin ||
             minutosDoDia(dayCfg.breakEnd) > endMin
           )) {
-            logWarn('Horário', `Pausa inválida para ${dayKey}; resposta da IA bloqueada.`);
+            logWarn('Horário', `Pausa inválida para ${dayCfg.key || keyOrder[saoPauloWeekday]}; resposta da IA bloqueada.`);
             return { fechada: false, indisponivel: true };
           }
         }

@@ -544,9 +544,12 @@ export async function processarMensagemComIA({ socket, message, jid, telefone, n
     try {
       const history = getHistory(chatKey)
         .slice(-16)
-        .map((entry) => typeof entry.content === 'string'
-          ? { ...entry, content: entry.content.slice(-1_200) }
-          : entry);
+        .map((entry) => ({
+          role: entry.role,
+          content: typeof entry.content === 'string' ? entry.content.slice(-1_200) : '',
+          ...(Array.isArray(entry.tool_calls) ? { tool_calls: entry.tool_calls } : {}),
+          ...(typeof entry.tool_call_id === 'string' ? { tool_call_id: entry.tool_call_id } : {}),
+        }));
       const modelToUse = imageDataUrl
         ? config.opencodeVisionModel
         : (botCfg.ai_model || config.opencodeModel);
