@@ -140,6 +140,26 @@ function quoteHasExpired(row: PanelRecord): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(validity) && validity < todayIso();
 }
 
+function buildTitleFromItems(items: QuoteLineItem[]): string {
+  const seen = new Set<string>();
+  const uniqueNames: string[] = [];
+  for (const item of items) {
+    const raw = item.name.trim();
+    if (!raw) continue;
+    const key = raw
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    uniqueNames.push(raw);
+  }
+  if (uniqueNames.length === 0) return "";
+  if (uniqueNames.length === 1) return uniqueNames[0];
+  if (uniqueNames.length === 2) return `${uniqueNames[0]} e ${uniqueNames[1]}`;
+  return `${uniqueNames[0]}, ${uniqueNames[1]} + ${uniqueNames.length - 2}`;
+}
+
 export function QuotesView({ session }: { session: { user: { id: string } } }) {
   const { rows, loading, error, setError, saveRecord, patchRecord, removeRecord } = useModuleRecords(
     "quotes",
@@ -151,6 +171,7 @@ export function QuotesView({ session }: { session: { user: { id: string } } }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<PanelRecord | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm);
+  const [titleManual, setTitleManual] = useState(false);
   const [saving, setSaving] = useState(false);
   const [convertingQuoteId, setConvertingQuoteId] = useState<string | null>(null);
   const [customClient, setCustomClient] = useState(false);
@@ -468,6 +489,7 @@ export function QuotesView({ session }: { session: { user: { id: string } } }) {
   function openCreate() {
     setEditing(null);
     setForm(emptyForm());
+    setTitleManual(false);
     setCustomClient(clients.length === 0);
     setCustomVehicle(vehicles.length === 0);
     setModalOpen(true);
@@ -503,6 +525,8 @@ export function QuotesView({ session }: { session: { user: { id: string } } }) {
         : discountMultiplier < 1
           ? savedTotal / (1 - discountMultiplier)
           : savedTotal;
+    const autoTitle = buildTitleFromItems(parsedItems);
+    setTitleManual(Boolean(row.title?.trim()) && row.title?.trim() !== autoTitle);
     setForm({
       title: row.title ?? "",
       customer_name: row.customer_name ?? "",
@@ -579,8 +603,10 @@ export function QuotesView({ session }: { session: { user: { id: string } } }) {
           : updated;
       });
       const sum = nextItems.filter((it) => it.approved !== false).reduce((acc, it) => acc + it.qty * it.unit_price, 0);
+      const autoTitle = !titleManual ? buildTitleFromItems(nextItems) : prev.title;
       return {
         ...prev,
+        title: autoTitle,
         items: nextItems,
         amount: nextItems.length > 0 ? sum.toFixed(2) : prev.amount,
       };
@@ -591,8 +617,10 @@ export function QuotesView({ session }: { session: { user: { id: string } } }) {
     setForm((prev) => {
       const nextItems = prev.items.filter((it) => it.id !== id);
       const sum = nextItems.filter((it) => it.approved !== false).reduce((acc, it) => acc + it.qty * it.unit_price, 0);
+      const autoTitle = !titleManual ? buildTitleFromItems(nextItems) : prev.title;
       return {
         ...prev,
+        title: autoTitle,
         items: nextItems,
         amount: nextItems.length > 0 ? sum.toFixed(2) : prev.amount,
       };
@@ -601,7 +629,11 @@ export function QuotesView({ session }: { session: { user: { id: string } } }) {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (!form.title.trim()) return;
+    const finalTitle = form.title.trim() || buildTitleFromItems(form.items);
+    if (!finalTitle) {
+      setError("Informe um título ou adicione ao menos um serviço/peça.");
+      return;
+    }
     setSaving(true);
     setError("");
     try {
@@ -625,7 +657,7 @@ export function QuotesView({ session }: { session: { user: { id: string } } }) {
         reload: reloadCatalog,
       });
       const savedQuote = await saveRecord(editing, {
-        title: form.title.trim(),
+        title: finalTitle,
         customer_name: form.customer_name.trim() || null,
         phone: form.phone.trim() || null,
         vehicle: form.vehicle.trim().toUpperCase() || null,
@@ -1035,14 +1067,27 @@ export function QuotesView({ session }: { session: { user: { id: string } } }) {
               <div className="admin-quote-grid">
                 <h3 className="admin-quote-section is-first">Informações gerais</h3>
                 <div className="admin-field wide">
-                  <label htmlFor="quote-title">Título do orçamento *</label>
+                  <label htmlFor="quote-title">
+                    Título do orçamento {form.items.some((it) => it.name.trim()) ? "(automático)" : "*"}
+                  </label>
                   <input
                     id="quote-title"
                     className="admin-input"
-                    required
-                    placeholder="Ex: Troca de embreagem e retífica do volante"
+                    required={form.items.every((it) => !it.name.trim())}
+                    placeholder="Gerado automaticamente pelos serviços/peças (ou digite para personalizar)"
                     value={form.title}
-                    onChange={(e) => setForm((prev) => ({ ...prev, title: e.target.value, service_id: "", pricing_mode: "", pricing_rule_id: "" }))}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const manual = val.trim().length > 0;
+                      setTitleManual(manual);
+                      setForm((prev) => ({
+                        ...prev,
+                        title: manual ? val : buildTitleFromItems(prev.items),
+                        service_id: "",
+                        pricing_mode: "",
+                        pricing_rule_id: "",
+                      }));
+                    }}
                   />
                 </div>
 
