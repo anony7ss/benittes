@@ -73,7 +73,7 @@ export function extrairPrimeiroNome(nome) {
  * 5. Salva na memória e no cache para nunca mais esquecer.
  */
 export async function resolverNomeCliente(jid, phone, rawPushName = '') {
-  const cleanJid = String(jid || '').split('@')[0].replace(/\D/g, '');
+  const cleanJid = String(jid || '').split('@')[0].split(':')[0].replace(/\D/g, '');
   const cleanPhone = String(phone || '').replace(/\D/g, '');
   const primeiroNome = extrairPrimeiroNome(sanitizeUntrustedText(rawPushName, 120));
 
@@ -493,12 +493,12 @@ export async function resolverJidWhatsApp(sock, telefoneRaw) {
   // Se já for JID @s.whatsapp.net, verifica se este contato na verdade usa LID ativo
   if (rawStr.endsWith('@s.whatsapp.net')) {
     if (!isSafeWhatsAppJid(rawStr)) return null;
-    const pDigits = rawStr.split('@')[0].replace(/\D/g, '');
+    const pDigits = rawStr.split('@')[0].split(':')[0].replace(/\D/g, '');
     const mappedLid = resolverTelefoneParaLid(pDigits) || await resolverTelefoneParaLidAsync(pDigits);
     if (mappedLid && hasExistingSession(mappedLid)) {
       return `${mappedLid}@lid`;
     }
-    return rawStr;
+    return `${rawStr.split('@')[0].split(':')[0]}@s.whatsapp.net`;
   }
 
   const digits = rawStr.replace(/\D/g, '');

@@ -1,5 +1,6 @@
 import NodeCache from '@cacheable/node-cache';
 import baileysPkg, {
+  Browsers,
   DisconnectReason,
   useMultiFileAuthState,
   fetchLatestBaileysVersion,
@@ -40,7 +41,6 @@ const makeWASocket = typeof baileysPkg === 'function' ? baileysPkg : (baileysPkg
 let activeSocket = null;
 let activeSaveCreds = null;
 let credentialSaveChain = Promise.resolve();
-let preKeyInterval = null;
 let reconnectTimer = null;
 let socketInitializationPromise = null;
 let socketInitializationGeneration = 0;
@@ -71,8 +71,13 @@ async function registrarMensagemRecebidaNoChat(sock, msg, jid) {
     const audio = content.audioMessage || content.pttMessage;
     const video = content.videoMessage;
     const mediaType = image ? 'image' : audio ? 'audio' : video ? 'video' : null;
-    let phone = jid.split('@', 1)[0].replace(/\D/g, '');
-    if (isLid(jid)) phone = String(await resolverLidParaTelefoneAsync(jid, msg.pushName) || phone).replace(/\D/g, '');
+    const jidUser = jid.split('@', 1)[0].split(':', 1)[0];
+    let phone = jidUser.replace(/\D/g, '');
+    if (isLid(jid)) {
+      const senderPn = msg.key?.senderPn || msg.key?.remoteJidAlt;
+      const senderPhone = senderPn ? String(senderPn).split('@', 1)[0].split(':', 1)[0].replace(/\D/g, '') : '';
+      phone = senderPhone || String(await resolverLidParaTelefoneAsync(jid, msg.pushName) || phone).replace(/\D/g, '');
+    }
     if (phone.length === 10 || phone.length === 11) phone = `55${phone}`;
     if (!/^55\d{10,11}$/.test(phone)) return;
 
@@ -166,32 +171,6 @@ function ehMensagemDuplicada(msgId) {
   return false;
 }
 
-export function limparSessaoDesincronizada(idOuJid) {
-  if (!idOuJid) return;
-  try {
-    const raw = String(idOuJid).split('@')[0].split(':')[0].replace(/\D/g, '');
-    if (!raw || raw.length < 5) return;
-    if (!fs.existsSync(authPath)) return;
-
-    const files = fs.readdirSync(authPath);
-    let remCount = 0;
-    for (const f of files) {
-      if (
-        f.startsWith(`session-${raw}`) &&
-        f.endsWith('.json')
-      ) {
-        try {
-          fs.unlinkSync(path.join(authPath, f));
-          remCount++;
-        } catch {}
-      }
-    }
-    if (remCount > 0) {
-      logWarn('WhatsApp', `Auto-recuperação: ${remCount} chave(s) de sessão desincronizada(s) limpa(s) para ${raw}. Chaves renovadas!`);
-    }
-  } catch {}
-}
-
 let consecutiveDisconnectCount = 0;
 
 export function limparSessaoGeral(motivo = 'Sessão corrompida') {
@@ -273,6 +252,10 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
 
   let state, saveCreds;
   try {
+    // O código 515 pode chegar enquanto a atualização das credenciais ainda
+    // está sendo gravada. Aguarde a fila antes de abrir outro socket para não
+    // carregar uma versão antiga ou incompleta da sessão.
+    await credentialSaveChain.catch(() => {});
     const auth = await useMultiFileAuthState(authPath);
     state = auth.state;
     saveCreds = auth.saveCreds;
@@ -334,7 +317,7 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
       creds: state.creds,
       keys: makeCacheableSignalKeyStore(state.keys, pino({ level: 'silent' })),
     },
-    browser: ['Benittes Oficina', 'Chrome', '1.0.0'],
+    browser: Browsers.ubuntu('Chrome'),
     generateHighQualityLinkPreview: false,
     syncFullHistory: false,
     shouldSyncHistoryMessage: () => false,
@@ -476,22 +459,6 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
         logSuccess('WhatsApp', `Conectado com sucesso! (PID ${process.pid})`);
       }
 
-      // Atualiza as pré-chaves em segundo plano. Não bloqueie o socket aberto
-      // nem o processamento das primeiras mensagens aguardando esta rotina.
-      if (typeof sock.uploadPreKeysToServerIfRequired === 'function') {
-        sock.uploadPreKeysToServerIfRequired().catch((error) => {
-          logWarn('WhatsApp', `Não foi possível atualizar as pré-chaves agora: ${error?.message || error}`);
-        });
-      }
-
-      if (preKeyInterval) clearInterval(preKeyInterval);
-      preKeyInterval = setInterval(() => {
-        if (activeSocket && typeof activeSocket.uploadPreKeysToServerIfRequired === 'function') {
-          activeSocket.uploadPreKeysToServerIfRequired().catch(() => {});
-        }
-      }, 2 * 3600 * 1000);
-      if (preKeyInterval.unref) preKeyInterval.unref();
-
       publicarStatusBot({
         status: 'connected',
         qr_code: null,
@@ -512,10 +479,6 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
 
     if (connection === 'close') {
       if (activeSocket !== sock) return;
-      if (preKeyInterval) {
-        clearInterval(preKeyInterval);
-        preKeyInterval = null;
-      }
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const errorMsg = String(lastDisconnect?.error?.message || lastDisconnect?.error || '');
 
@@ -524,8 +487,7 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
       const isRestartRequired =
         statusCode === DisconnectReason?.restartRequired ||
         statusCode === 515 ||
-        errorMsg.includes('Stream Errored') ||
-        errorMsg.includes('restart required');
+        (!statusCode && /Stream Errored.*(?:515|restart required)|restart required/i.test(errorMsg));
 
       if (isRestartRequired) {
         logInfo('WhatsApp', `WhatsApp solicitou reinicialização de stream (código ${statusCode || 'desconhecido'}; PID ${process.pid}). Reconectando mantendo credenciais...`);
@@ -624,7 +586,7 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
       if (msgId && ehMensagemDuplicada(msgId)) continue;
 
       // Se o cliente respondeu, marca mensagens enviadas anteriormente por nós como 'read' (lido)
-      const cleanJidPhone = jid.replace(/\D/g, '');
+      const cleanJidPhone = jid.split('@', 1)[0].split(':', 1)[0].replace(/\D/g, '');
       if (cleanJidPhone && supabase) {
         void supabase
           .from('whatsapp_messages')
@@ -677,7 +639,7 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
       else if (statusNum === 2) mappedStatus = 'sent';
 
       if (mappedStatus && supabase) {
-        const cleanP = jid.replace(/\D/g, '');
+        const cleanP = jid.split('@', 1)[0].split(':', 1)[0].replace(/\D/g, '');
         try {
           await supabase
             .from('whatsapp_messages')
@@ -701,11 +663,6 @@ export async function stopWhatsAppSocket() {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
-  if (preKeyInterval) {
-    clearInterval(preKeyInterval);
-    preKeyInterval = null;
-  }
-
   const socket = activeSocket;
   activeSocket = null;
   try {

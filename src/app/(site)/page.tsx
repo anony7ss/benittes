@@ -6,7 +6,7 @@ import { Guides } from "@/components/public/Guides";
 import { Icon } from "@/components/public/Icon";
 import { Photo } from "@/components/public/Photo";
 import { PhotoCarousel } from "@/components/public/PhotoCarousel";
-import { whatsappUrl } from "@/config/oficina";
+import { QuoteRequestButton } from "@/components/public/QuoteRequest";
 
 export const metadata: Metadata = {
   title: "Início",
@@ -38,9 +38,7 @@ export default function HomePage() {
               <em>Detalhe por detalhe.</em>
             </h1>
             <div className="actions">
-              <a className="btn primary" href={whatsappUrl ?? "/contato/"}>
-                Solicitar orçamento
-              </a>
+              <QuoteRequestButton />
               <Link className="text-light" href="/contato/">
                 Contato
               </Link>

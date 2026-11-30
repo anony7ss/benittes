@@ -1,6 +1,5 @@
 const _origInfo = console.info;
 const _origWarn = console.warn;
-const _origError = console.error;
 
 console.info = function (...args) {
   if (
@@ -28,24 +27,7 @@ console.warn = function (...args) {
   _origWarn.apply(console, args);
 };
 
-import { initWhatsApp, limparSessaoDesincronizada, stopWhatsAppSocket } from './src/whatsapp.js';
-
-console.error = function (...args) {
-  const msg = typeof args[0] === 'string' ? args[0] : '';
-  if (
-    msg.includes('Failed to decrypt message with any known session') ||
-    msg.includes('Session error:Error: Bad MAC') ||
-    msg.includes('Session error:MessageCounterError') ||
-    msg.includes('Session error:')
-  ) {
-    const match = msg.match(/(\d{8,16})/);
-    if (match && match[1]) {
-      limparSessaoDesincronizada(match[1]);
-    }
-    return;
-  }
-  _origError.apply(console, args);
-};
+import { initWhatsApp, stopWhatsAppSocket } from './src/whatsapp.js';
 
 import { assertRuntimeConfig } from './src/config.js';
 import { iniciarProcessadorOutbox } from './src/outbox.js';
@@ -196,13 +178,13 @@ async function startBot() {
         if (isLid(jid)) {
           const pn = message?.key?.senderPn || message?.key?.remoteJidAlt;
           if (pn) {
-            telefone = normalizarTelefoneBR(String(pn).split('@')[0]);
+            telefone = normalizarTelefoneBR(String(pn).split('@')[0].split(':')[0]);
             if (telefone) await registrarMapeamentoLid(jid, telefone);
           } else {
             telefone = (await resolverLidParaTelefone(jid)) || '';
           }
         } else {
-          telefone = normalizarTelefoneBR(String(jid).split('@')[0]);
+          telefone = normalizarTelefoneBR(String(jid).split('@')[0].split(':')[0]);
         }
 
         if (telefone && isChatAiPaused(telefone)) {

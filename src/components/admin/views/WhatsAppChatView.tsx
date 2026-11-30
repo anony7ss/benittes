@@ -706,7 +706,7 @@ export function WhatsAppChatView({ member }: { member: PanelMember }) {
 
   const botConnected = bot?.status === "connected";
   const connectionLabel = botConnected ? "WhatsApp conectado" : bot?.status === "connecting" || bot?.status === "qr_ready" ? "WhatsApp conectando" : "WhatsApp desconectado";
-  const visibleMessages = useMemo(() => messages), [messages]);
+  const visibleMessages = useMemo(() => messages, [messages]);
 
   return (
     <div className={`whatsapp-chat${selected ? " has-selection" : ""}${detailsOpen ? " details-open" : ""}`}>

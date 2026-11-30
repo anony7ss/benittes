@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactM
 import { oficina, whatsappUrl } from "@/config/oficina";
 import { OPEN_CONSENT_EVENT, getCookieConsent } from "@/lib/cookies";
 import { CookieBanner } from "./CookieBanner";
+import { QuoteRequestButton, QuoteRequestProvider } from "./QuoteRequest";
 
 const links: [string, string][] = [
   ["/", "Início"],
@@ -31,6 +32,7 @@ export function SiteShell({
   const [menuOpen, setMenuOpen] = useState(false);
   const [wpOpen, setWpOpen] = useState(false);
   const [cookieOpen, setCookieOpen] = useState(false);
+  const [quoteWhatsappHref, setQuoteWhatsappHref] = useState(whatsappUrl);
   const navRef = useRef<HTMLElement | null>(null);
   const navIndicatorRef = useRef<HTMLSpanElement | null>(null);
   const navIndicatorPathRef = useRef(pathname);
@@ -288,13 +290,7 @@ export function SiteShell({
               label.hidden = Boolean(href);
             });
         }
-        document.querySelectorAll<HTMLAnchorElement>("[data-site-quote]").forEach((link) => {
-          if (channelUrls.whatsapp) {
-            link.href = channelUrls.whatsapp;
-            link.target = "_blank";
-            link.rel = "noopener noreferrer";
-          }
-        });
+        if (channelUrls.whatsapp) setQuoteWhatsappHref(channelUrls.whatsapp);
         document
           .querySelectorAll<HTMLAnchorElement>("[data-site-whatsapp-float]")
           .forEach((link) => {
@@ -308,7 +304,7 @@ export function SiteShell({
   }, [pathname]);
 
   return (
-    <>
+    <QuoteRequestProvider whatsappHref={quoteWhatsappHref}>
       <a href="#conteudo" className="skip">
         Pular para o conteúdo
       </a>
@@ -336,9 +332,7 @@ export function SiteShell({
             </Link>
             <span className="public-nav-indicator" ref={navIndicatorRef} aria-hidden="true" />
           </nav>
-          <a className="btn primary head-cta" data-site-quote href={whatsappUrl ?? "/contato/"}>
-            Solicitar orçamento
-          </a>
+          <QuoteRequestButton className="btn primary head-cta" />
           <button
             type="button"
             className="menu-toggle"
@@ -439,6 +433,6 @@ export function SiteShell({
           </div>
         </div>
       </footer>
-    </>
+    </QuoteRequestProvider>
   );
 }
