@@ -849,20 +849,33 @@ export async function POST(
 
             const moneyText = Number(created.amount).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
             const customerName = String(created.customer_name || "").trim();
-            const lines = [
-              customerName ? `Olá, ${customerName}!` : "Olá!",
-              "",
-              "A proposta de serviço da Benittes está pronta:",
-              "",
-              `🔧 Serviço: ${created.title}`,
-              `🚗 Veículo: ${created.vehicle || "Não informado"}`,
-              `💰 Valor total: ${moneyText}`,
-              "",
-              "Status: *Pendente de aprovação*",
-              "Para aprovar, responda *APROVAR*.",
-              "Para recusar, responda *RECUSAR*.",
-            ];
-            if (fichaUrl) lines.push("", `Acompanhe sua ficha: ${fichaUrl}`);
+            const sendWithLinkOnly = currentDetails.modo_envio_aprovacao === "link" && Boolean(fichaUrl);
+            const lines = sendWithLinkOnly
+              ? [
+                  customerName ? `Olá, ${customerName}!` : "Olá!",
+                  "",
+                  "Seu orçamento da Benittes já está disponível para consulta e aprovação online:",
+                  "",
+                  `🔧 Serviço: ${created.title}`,
+                  `🚗 Veículo: ${created.vehicle || "Não informado"}`,
+                  `💰 Valor total: ${moneyText}`,
+                  "",
+                  `Acesse sua ficha para conferir os detalhes e aprovar: ${fichaUrl}`,
+                ]
+              : [
+                  customerName ? `Olá, ${customerName}!` : "Olá!",
+                  "",
+                  "A proposta de serviço da Benittes está pronta:",
+                  "",
+                  `🔧 Serviço: ${created.title}`,
+                  `🚗 Veículo: ${created.vehicle || "Não informado"}`,
+                  `💰 Valor total: ${moneyText}`,
+                  "",
+                  "Status: *Pendente de aprovação*",
+                  "Para aprovar, responda *APROVAR*.",
+                  "Para recusar, responda *RECUSAR*.",
+                  ...(fichaUrl ? ["", `Acompanhe sua ficha: ${fichaUrl}`] : []),
+                ];
             const normalizedPhone = phoneDigits.length <= 11 && !phoneDigits.startsWith("55") ? `55${phoneDigits}` : phoneDigits;
             const { error: outboxError } = await service.from("whatsapp_outbox").upsert({
               phone: normalizedPhone,

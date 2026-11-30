@@ -60,9 +60,6 @@ export function CookieBanner({
       aria-label="Preferências de cookies"
       aria-live="polite"
       style={{
-        position: "fixed",
-        left: 22,
-        bottom: 22,
         zIndex: 9999,
       }}
     >
