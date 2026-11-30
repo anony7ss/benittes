@@ -330,6 +330,15 @@ const RELEASES = [
 
 const PAGE_SIZE = 4;
 
+const latestReleaseDate = RELEASES[0]?.date
+  ? new Date(`${RELEASES[0].date}T12:00:00Z`).toLocaleDateString("pt-BR", {
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+      timeZone: "UTC",
+    })
+  : "30 de novembro de 2026";
+
 export function UpdatesView() {
   const [page, setPage] = useState(0);
   const pageCount = Math.ceil(RELEASES.length / PAGE_SIZE);
@@ -342,7 +351,7 @@ export function UpdatesView() {
         <div>
           <h1>Novidades</h1>
         </div>
-        <span className="admin-updates-date">Atualizado até 29 de novembro de 2026</span>
+        <span className="admin-updates-date">Atualizado até {latestReleaseDate}</span>
       </header>
 
       <section className="admin-updates-intro" aria-label="Resumo desta atualização">
