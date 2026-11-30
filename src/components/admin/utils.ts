@@ -148,18 +148,18 @@ export function whatsappApprovalUrl(row: PanelRecord, kind: "orcamento" | "os"):
   const obs = (row.description ?? "").trim();
 
   const lines = [
-    `Olá, ${cliente}! Tudo bem?`,
+    `Olá, ${cliente}! Tudo bem? 👋`,
     "",
     `A equipe da *Benittes Oficina Mecânica* preparou ${kind === "orcamento" ? "este orçamento" : "esta ordem de serviço"}:`,
     "",
-    `🔧 *Serviço:* ${row.title}`,
-    `🚗 *Veículo:* ${veiculo}`,
-    valor ? `💰 *Valor:* ${valor}` : "💰 *Valor:* em definição pela equipe da oficina.",
-    ...(validade ? [`📅 *Válido até:* ${validade}`] : []),
-    ...(obs ? [`📝 *Detalhes:* ${obs}`] : []),
+    `• *Serviço:* ${row.title}`,
+    `• *Veículo:* ${veiculo}`,
+    valor ? `• *Valor:* ${valor}` : "• *Valor:* em definição pela equipe da oficina.",
+    ...(validade ? [`• *Válido até:* ${validade}`] : []),
+    ...(obs ? [`• *Detalhes:* ${obs}`] : []),
     "",
     ...(hasFinalPrice
-      ? ["*Aguardando sua resposta*", "", "✅ Para aprovar, responda *APROVAR*.", "❌ Para recusar, responda *RECUSAR*."]
+      ? ["*Aguardando sua resposta*", "", "Para aprovar, responda *APROVAR*.", "Para recusar, responda *RECUSAR*."]
       : ["A equipe ainda está definindo o valor. Enviaremos o pedido de aprovação quando estiver pronto."]),
   ];
 

@@ -423,11 +423,11 @@ async function syncFinalizedOrderOrSale(
         const msg = [
           `✅ *Serviço Finalizado — Benittes Oficina Mecânica*`,
           "",
-          `Olá${row.customer_name ? `, *${row.customer_name}*` : ""}!`,
-          row.vehicle ? `🚗 *Veículo:* ${row.vehicle}` : null,
-          `🔧 *Serviço:* ${row.title}`,
+          `Olá${row.customer_name ? `, *${row.customer_name}*` : ""}! ✅`,
+          row.vehicle ? `• *Veículo:* ${row.vehicle}` : null,
+          `• *Serviço:* ${row.title}`,
           amount > 0
-            ? `💰 *Valor:* ${amount.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}`
+            ? `• *Valor:* ${amount.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}`
             : null,
           "",
           `Seu veículo já está pronto para retirada! Qualquer dúvida, responda por aqui.`,
@@ -852,24 +852,24 @@ export async function POST(
             const sendWithLinkOnly = currentDetails.modo_envio_aprovacao === "link" && Boolean(fichaUrl);
             const lines = sendWithLinkOnly
               ? [
-                  customerName ? `Olá, ${customerName}!` : "Olá!",
+                  customerName ? `Olá, ${customerName}! 👋` : "Olá! 👋",
                   "",
                   "Seu orçamento da Benittes já está disponível para consulta e aprovação online:",
                   "",
-                  `🔧 Serviço: ${created.title}`,
-                  `🚗 Veículo: ${created.vehicle || "Não informado"}`,
-                  `💰 Valor total: ${moneyText}`,
+                  `• *Serviço:* ${created.title}`,
+                  `• *Veículo:* ${created.vehicle || "Não informado"}`,
+                  `• *Valor total:* ${moneyText}`,
                   "",
                   `Acesse sua ficha para conferir os detalhes e aprovar: ${fichaUrl}`,
                 ]
               : [
-                  customerName ? `Olá, ${customerName}!` : "Olá!",
+                  customerName ? `Olá, ${customerName}! 👋` : "Olá! 👋",
                   "",
                   "A proposta de serviço da Benittes está pronta:",
                   "",
-                  `🔧 Serviço: ${created.title}`,
-                  `🚗 Veículo: ${created.vehicle || "Não informado"}`,
-                  `💰 Valor total: ${moneyText}`,
+                  `• *Serviço:* ${created.title}`,
+                  `• *Veículo:* ${created.vehicle || "Não informado"}`,
+                  `• *Valor total:* ${moneyText}`,
                   "",
                   "Status: *Pendente de aprovação*",
                   "Para aprovar, responda *APROVAR*.",

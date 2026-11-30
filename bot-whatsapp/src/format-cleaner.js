@@ -11,7 +11,6 @@
  */
 
 const EMOJI_REGEX = /[\p{Extended_Pictographic}\uFE0F\u200D\u20E3]+/gu;
-const LINE_BULLET_EMOJI_REGEX = /^[ \t]*[\p{Extended_Pictographic}\uFE0F\u200D\u20E3]+[ \t]*/gmu;
 
 /**
  * Sanitiza e embeleza a mensagem para o layout mais clean e moderno no WhatsApp
@@ -35,8 +34,9 @@ export function sanitizarMensagemWhatsApp(text, options = {}) {
   // 2. Proibição estrita do emoji ✨ (substitui por nada ou limpa)
   cleaned = cleaned.replace(/✨/gu, '');
 
-  // 3. Remove emojis repetidos usados como marcadores no início de cada linha (🗓️, 🎯, ✅, ⏰, etc.)
-  cleaned = cleaned.replace(LINE_BULLET_EMOJI_REGEX, '• ');
+  // 3. Remove linhas que contêm apenas emoji(s) soltos e normaliza emojis usados como marcadores no início de linha com texto
+  cleaned = cleaned.replace(/^[ \t]*[\p{Extended_Pictographic}\uFE0F\u200D\u20E3]+[ \t]*$/gmu, '');
+  cleaned = cleaned.replace(/^[ \t]*[\p{Extended_Pictographic}\uFE0F\u200D\u20E3]+[ \t]+(?=\S)/gmu, '• ');
 
   // 4. Converte marcadores markdown comuns (* item, - item, + item, · item) em bullets limpos (• item)
   cleaned = cleaned.replace(/^[ \t]*[·*–\-+]\s+/gm, '• ');
@@ -105,7 +105,15 @@ export function sanitizarMensagemWhatsApp(text, options = {}) {
           : /\b(or[cç]amento|servi[cç]o|pe[cç]a|ve[ií]culo|carro|oficina|revis[aã]o|mec[aâ]nic)\b/.test(lower)
             ? '🔧'
             : '😊';
-    cleaned = `${cleaned.trim()} ${emoji}`;
+    const trimmed = cleaned.trim();
+    const lines = trimmed.split('\n');
+    const lastLine = lines[lines.length - 1] || '';
+    if (/https?:\/\/\S+/i.test(lastLine) && lines.length > 1 && !lines[0].trim().endsWith('?')) {
+      lines[0] = `${lines[0].trim()} ${emoji}`;
+      cleaned = lines.join('\n');
+    } else if (!/https?:\/\/\S+$/i.test(trimmed)) {
+      cleaned = `${trimmed} ${emoji}`;
+    }
   }
 
   // 13. Limpeza final de espaços extras e quebras excessivas
