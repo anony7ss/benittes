@@ -9,6 +9,7 @@ import baileysPkg, {
   isJidStatusBroadcast,
   isJidNewsletter,
   normalizeMessageContent,
+  proto,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import qrcode from 'qrcode-terminal';
@@ -45,6 +46,10 @@ let reconnectTimer = null;
 let socketInitializationPromise = null;
 let socketInitializationGeneration = 0;
 let socketLifecycleGeneration = 0;
+
+function isCiphertextStub(message) {
+  return message?.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT;
+}
 
 // Armazena as mensagens recentes (enviadas e recebidas) para responder a pedidos de retransmissão/retry do WhatsApp
 // Isso impede o erro "Aguardando mensagem. Essa ação pode levar alguns instantes. Saiba mais"
@@ -531,7 +536,7 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
     if (!Array.isArray(messages)) return;
     // Armazena todas as mensagens recebidas para responder a retries caso o WhatsApp requisite
     for (const msg of messages) {
-      if (msg?.key?.id && msg?.message) {
+      if (!isCiphertextStub(msg) && msg?.key?.id && msg?.message) {
         saveToMessageStore(msg.key.id, msg.message, msg.key.remoteJid);
       }
     }
@@ -540,6 +545,21 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
     // durante o handshake/reconexão ('append'), descartando apenas mensagens históricas antigas (>3 min).
     for (const msg of messages) {
       const jid = msg.key?.remoteJid;
+
+      // Bad MAC/sem chave é um evento temporário do protocolo E2E. O Baileys
+      // já solicita retransmissão; não grave o placeholder nem o entregue à IA.
+      if (isCiphertextStub(msg)) {
+        const stubReason = String(msg.messageStubParameters?.[0] || '').toLowerCase();
+        const reason = stubReason.includes('bad mac')
+          ? 'Bad MAC'
+          : stubReason.includes('key')
+            ? 'chave ausente'
+            : 'falha Signal';
+        const messageRef = String(msg.key?.id || '').replace(/[^a-z0-9]/gi, '').slice(-8) || 'sem-id';
+        const jidType = String(jid || '').endsWith('@lid') ? 'LID' : 'PN';
+        logWarn('WhatsApp', `Falha E2E (${reason}; ${jidType}; ${type || 'sem-tipo'}; ref ${messageRef}); retransmissão automática em andamento.`);
+        continue;
+      }
 
       // Se a mensagem chegou sem corpo decriptado (stanzas de protocolo, recibos ou negociação em andamento)
       if (!msg.message) {
