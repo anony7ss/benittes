@@ -351,7 +351,7 @@ export function UpdatesView() {
         <div>
           <h1>Novidades</h1>
         </div>
-        <span className="admin-updates-date">Atualizado até {latestReleaseDate}</span>
+        <span className="admin-updates-date">Atualizado em {latestReleaseDate}</span>
       </header>
 
       <section className="admin-updates-intro" aria-label="Resumo desta atualização">
