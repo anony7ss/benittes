@@ -2062,8 +2062,9 @@ details[open] .expand-symbol {
 /* Banner de Consentimento de Cookies */
 .cookie-banner {
   position: fixed;
-  left: 22px;
-  bottom: 22px;
+  right: 22px;
+  left: auto;
+  bottom: 92px;
   z-index: 95;
   width: min(420px, calc(100vw - 44px));
   background: #ffffff;
