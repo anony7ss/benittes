@@ -278,7 +278,7 @@ export async function consultarEstabelecimento() {
   const { data, error } = await supabase
     .from('workshop_settings')
     .select('key, value')
-    .in('key', ['estabelecimento', 'horarios']);
+    .in('key', ['estabelecimento', 'horarios', 'bot_extras']);
   if (error) {
     logWarn('Estabelecimento', `Falha ao consultar configurações: ${error.message}`);
     return { ok: false, indisponivel: true, mensagem: 'Não consegui consultar os dados da oficina agora.' };
@@ -287,6 +287,7 @@ export async function consultarEstabelecimento() {
   const map = new Map((data || []).map((r) => [r.key, r.value?.details || {}]));
   const est = map.get('estabelecimento') || {};
   const hor = map.get('horarios') || {};
+  const extras = map.get('bot_extras') || {};
 
   const endereco = [
     est.logradouro,
@@ -318,6 +319,10 @@ export async function consultarEstabelecimento() {
     endereco: endereco || null,
     maps_url: est.maps_url || null,
     garantia_dias: est.garantia_dias ?? null,
+    informacoes_comerciais:
+      extras.commercial_info_enabled !== false && typeof extras.commercial_info === 'string' && extras.commercial_info.trim()
+        ? extras.commercial_info.trim()
+        : null,
     horarios: dias,
     folgas_proximas: Array.isArray(hor.holidays) ? hor.holidays.slice(0, 5) : [],
   };
@@ -727,7 +732,7 @@ export async function cancelarAgendamento({ data = '', placa = '', motivo = '' }
   return { ok: true, servico: target.service_type || target.title, data: dataStr, hora: horaStr };
 }
 
-export async function remarcarAgendamento({ data_atual = '', nova_data, nova_hora = '09:00', placa = '' } = {}, context = {}) {
+export async function remarcarAgendamento({ data_atual = '', nova_data, nova_hora = '09:00', placa = '', servico = '' } = {}, context = {}) {
   const phone = String(context.telefone || '').replace(/\D/g, '');
   const variations = phone ? obterVariacoesTelefone(phone) : [];
   if (!variations.length) return { ok: false, mensagem: 'Não identifiquei seu número para localizar o agendamento.' };
@@ -799,18 +804,30 @@ export async function remarcarAgendamento({ data_atual = '', nova_data, nova_hor
     return { ok: false, ocupado: true, mensagem: 'Esse novo horário já está ocupado. Escolha outro horário.' };
   }
 
-  const nextDetails = { ...(target.details || {}), data: cleanNewDate, hora: cleanNewHora };
+  const cleanService = String(servico || '').trim().slice(0, 180);
+  const nextDetails = {
+    ...(target.details || {}),
+    data: cleanNewDate,
+    hora: cleanNewHora,
+    ...(cleanService ? { servico: cleanService } : {}),
+  };
+  const updatePayload = {
+    starts_at: startsAt.toISOString(),
+    details: nextDetails,
+    ...(cleanService ? { title: cleanService, service_type: cleanService } : {}),
+  };
   const { error: updateError } = await supabase
     .from('appointments')
-    .update({ starts_at: startsAt.toISOString(), details: nextDetails })
+    .update(updatePayload)
     .eq('id', target.id);
   if (updateError) {
     logWarn('Agendamento', `Falha ao remarcar agendamento: ${updateError.message}`);
     return { ok: false, mensagem: 'Não consegui remarcar o agendamento agora.' };
   }
 
-  logAction('Agendamento', `Remarcado via WhatsApp: ${target.service_type || target.title} -> ${cleanNewDate} ${cleanNewHora}`);
-  return { ok: true, servico: target.service_type || target.title, nova_data: cleanNewDate, nova_hora: cleanNewHora };
+  const finalService = cleanService || target.service_type || target.title;
+  logAction('Agendamento', `Remarcado via WhatsApp: ${finalService} -> ${cleanNewDate} ${cleanNewHora}`);
+  return { ok: true, servico: finalService, nova_data: cleanNewDate, nova_hora: cleanNewHora };
 }
 
 export async function verificarOficinaFechadaAgora() {
@@ -983,7 +1000,7 @@ export const ferramentasSchema = [
     type: 'function',
     function: {
       name: 'consultarEstabelecimento',
-      description: 'Consulta endereço, telefone, horários de funcionamento, pausas e folgas da oficina.',
+      description: 'Consulta endereço, telefone, horários de funcionamento, pausas, folgas, garantia e informações comerciais (formas de pagamento, parcelamento, peças, guincho) da oficina.',
       parameters: { type: 'object', properties: {} },
     },
   },
@@ -1035,12 +1052,12 @@ export const ferramentasSchema = [
     type: 'function',
     function: {
       name: 'agendarVisita',
-      description: 'Agenda uma visita/serviço na oficina para qualquer horário dentro do funcionamento (não precisa exigir horário exato).',
+      description: 'Agenda uma visita, avaliação ou diagnóstico na oficina para qualquer horário dentro do funcionamento, mesmo que o serviço ou problema não exista no catálogo (ex.: "Avaliação / Luz no painel", "Barulho no carro").',
       parameters: {
         type: 'object',
         properties: {
           nome: { type: 'string' },
-          servico: { type: 'string' },
+          servico: { type: 'string', description: 'Motivo da visita, problema relatado ou serviço desejado (não precisa existir no catálogo).' },
           data: { type: 'string', description: 'YYYY-MM-DD' },
           hora: { type: 'string', description: 'HH:MM opcional (padrão 09:00 se cliente não informar)' },
           placa: { type: 'string' },
@@ -1054,7 +1071,7 @@ export const ferramentasSchema = [
     type: 'function',
     function: {
       name: 'remarcarAgendamento',
-      description: 'Remarca um agendamento ativo do cliente para uma nova data/horário.',
+      description: 'Remarca data/horário ou corrige o serviço/motivo de um agendamento ativo do cliente.',
       parameters: {
         type: 'object',
         properties: {
@@ -1062,6 +1079,7 @@ export const ferramentasSchema = [
           nova_data: { type: 'string', description: 'Nova data desejada (YYYY-MM-DD).' },
           nova_hora: { type: 'string', description: 'Novo horário desejado (HH:MM, padrão 09:00).' },
           placa: { type: 'string', description: 'Placa opcional se houver mais de um agendamento.' },
+          servico: { type: 'string', description: 'Novo serviço ou motivo atualizado da visita, se o cliente corrigiu.' },
         },
         required: ['nova_data'],
       },

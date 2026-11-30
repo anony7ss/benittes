@@ -182,12 +182,25 @@ export async function getBotSessionRuntimeConfig({ force = false } = {}) {
     const queryStartedAt = performance.now();
     let data;
     let error;
+    let extrasDetails = {};
     try {
-      ({ data, error } = await supabase
-        .from('whatsapp_bot_session')
-        .select('bot_enabled,qr_requested,phone_connected,profile_name,ai_enabled,ai_paused_phones,ai_model,audio_mode,audio_voice,automations_enabled,auto_send_quotes,appointment_reminders_enabled,service_followups_enabled,notify_on_human_transfer,notify_on_quote_response,notify_on_appointment,human_reply_pause_minutes,closed_auto_reply_enabled,closed_auto_reply_message')
-        .eq('id', 'default')
-        .maybeSingle());
+      const [sessionRes, extrasRes] = await Promise.all([
+        supabase
+          .from('whatsapp_bot_session')
+          .select('bot_enabled,qr_requested,phone_connected,profile_name,ai_enabled,ai_paused_phones,ai_model,audio_mode,audio_voice,automations_enabled,auto_send_quotes,appointment_reminders_enabled,service_followups_enabled,notify_on_human_transfer,notify_on_quote_response,notify_on_appointment,human_reply_pause_minutes,closed_auto_reply_enabled,closed_auto_reply_message')
+          .eq('id', 'default')
+          .maybeSingle(),
+        supabase
+          .from('workshop_settings')
+          .select('value')
+          .eq('key', 'bot_extras')
+          .maybeSingle(),
+      ]);
+      data = sessionRes.data;
+      error = sessionRes.error;
+      if (!extrasRes.error && extrasRes.data?.value?.details && typeof extrasRes.data.value.details === 'object') {
+        extrasDetails = extrasRes.data.value.details;
+      }
     } finally {
       logLatency('Supabase / configuração da sessão', performance.now() - queryStartedAt);
     }
@@ -197,7 +210,13 @@ export async function getBotSessionRuntimeConfig({ force = false } = {}) {
       cachedBotSessionExpiresAt = 0;
       return null;
     }
-    cachedBotSession = { ...data };
+    cachedBotSession = {
+      ...data,
+      message_debounce_enabled: extrasDetails.message_debounce_enabled !== false,
+      message_debounce_ms: typeof extrasDetails.message_debounce_ms === 'number' ? extrasDetails.message_debounce_ms : 1500,
+      commercial_info_enabled: extrasDetails.commercial_info_enabled !== false,
+      commercial_info: typeof extrasDetails.commercial_info === 'string' ? extrasDetails.commercial_info : '',
+    };
     cachedBotSessionExpiresAt = Date.now() + BOT_SESSION_CACHE_TTL_MS;
     if (data.phone_connected) lastKnownPhone = data.phone_connected;
     if (data.profile_name) lastKnownProfile = data.profile_name;

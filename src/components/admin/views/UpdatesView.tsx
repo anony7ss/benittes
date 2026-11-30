@@ -5,6 +5,41 @@ import { ArrowLeft, ArrowRight, History } from "lucide-react";
 
 const RELEASES = [
   {
+    date: "2026-11-30",
+    dateLabel: "30 nov. 2026",
+    category: "Bot WhatsApp",
+    title: "Conexão LID estabilizada e sem falhas de retransmissão",
+    text: "O envio pelo WhatsApp passou a manter a mesma sessão criptográfica (LID) ao enviar orçamentos e responder clientes, eliminando falhas de retransmissão na aprovação, timeout inicial e avisos repetidos na sincronização.",
+  },
+  {
+    date: "2026-11-30",
+    dateLabel: "30 nov. 2026",
+    category: "Bot WhatsApp e IA",
+    title: "Dados ao vivo do painel, agendamentos flexíveis e mais naturalidade",
+    text: "Consultas de OS, orçamentos (com link da ficha) e agendamentos agora leem o painel em tempo real. A IA agenda avaliações mesmo sem serviço cadastrado no catálogo, permite remarcar, corrigir ou cancelar horários, reage com emojis contextuais e diferencia pausa de almoço de oficina fechada.",
+  },
+  {
+    date: "2026-11-30",
+    dateLabel: "30 nov. 2026",
+    category: "Bot e Painel",
+    title: "Alertas do site, agrupamento de mensagens e regras comerciais",
+    text: "Novas opções configuráveis e desligáveis no módulo Bot: aviso no WhatsApp ao receber contato pelo site (/contato), agrupamento de mensagens seguidas antes da IA responder e cadastro de informações comerciais (Pix, parcelamento, peças e guincho).",
+  },
+  {
+    date: "2026-11-30",
+    dateLabel: "30 nov. 2026",
+    category: "Ficha Online e TV",
+    title: "Novo visual da Ficha Online e logos transparentes em todo o site",
+    text: "A ficha de acompanhamento (/f/) ganhou layout mais limpo em 5 etapas, exibe o valor atualizado da OS e salva a preferência de tema claro/escuro. A logo transparente foi aplicada em todo o site, painel e TV, e o Painel TV recebeu limite ampliado para múltiplas telas.",
+  },
+  {
+    date: "2026-11-30",
+    dateLabel: "30 nov. 2026",
+    category: "Site público",
+    title: "Central legal, gerenciamento de cookies, Como chegar e WhatsApp",
+    text: "Adicionadas a central unificada de Termos, Privacidade e Cookies (LGPD) com banner interativo de preferências, a página Como chegar com mapa integrado e o atalho flutuante do WhatsApp no site.",
+  },
+  {
     date: "2026-11-29",
     dateLabel: "29 nov. 2026",
     category: "Bot WhatsApp",

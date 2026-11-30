@@ -53,6 +53,12 @@ type BotSession = {
   human_reply_pause_minutes?: number | null;
   closed_auto_reply_enabled?: boolean;
   closed_auto_reply_message?: string | null;
+  notify_on_site_contact?: boolean;
+  site_contact_alert_message?: string | null;
+  message_debounce_enabled?: boolean;
+  message_debounce_ms?: number;
+  commercial_info_enabled?: boolean;
+  commercial_info?: string | null;
   last_heartbeat?: string | null;
   updated_at?: string | null;
   is_online?: boolean;
@@ -128,6 +134,14 @@ export function WhatsAppBotView() {
   const [closedAutoReplyMessage, setClosedAutoReplyMessage] = useState(
     "Olá! 👋 No momento a *Benittes Oficina Mecânica* está fechada. Assim que retomarmos o atendimento, responderemos sua mensagem!",
   );
+  const [notifySiteContact, setNotifySiteContact] = useState(true);
+  const [siteContactAlertMessage, setSiteContactAlertMessage] = useState(
+    "📩 *Novo contato pelo site*\nNome: {{nome}}\nE-mail: {{email}}\nMensagem: {{mensagem}}",
+  );
+  const [messageDebounceEnabled, setMessageDebounceEnabled] = useState(true);
+  const [messageDebounceMs, setMessageDebounceMs] = useState(1500);
+  const [commercialInfoEnabled, setCommercialInfoEnabled] = useState(true);
+  const [commercialInfo, setCommercialInfo] = useState("");
   const [settingsHydrated, setSettingsHydrated] = useState(false);
 
   // Test message
@@ -169,6 +183,14 @@ export function WhatsAppBotView() {
           if (json.session.closed_auto_reply_message) {
             setClosedAutoReplyMessage(json.session.closed_auto_reply_message);
           }
+          setNotifySiteContact(json.session.notify_on_site_contact !== false);
+          if (json.session.site_contact_alert_message) {
+            setSiteContactAlertMessage(json.session.site_contact_alert_message);
+          }
+          setMessageDebounceEnabled(json.session.message_debounce_enabled !== false);
+          setMessageDebounceMs(json.session.message_debounce_ms ?? 1500);
+          setCommercialInfoEnabled(json.session.commercial_info_enabled !== false);
+          setCommercialInfo(json.session.commercial_info ?? "");
           setSettingsHydrated(true);
         }
       }
@@ -313,6 +335,12 @@ export function WhatsAppBotView() {
       human_reply_pause_minutes: humanPauseMinutes,
       closed_auto_reply_enabled: closedAutoReplyEnabled,
       closed_auto_reply_message: closedAutoReplyMessage,
+      notify_on_site_contact: notifySiteContact,
+      site_contact_alert_message: siteContactAlertMessage,
+      message_debounce_enabled: messageDebounceEnabled,
+      message_debounce_ms: messageDebounceMs,
+      commercial_info_enabled: commercialInfoEnabled,
+      commercial_info: commercialInfo,
     });
     if (saved) setFeedback("Configurações do bot salvas.");
   }
@@ -888,6 +916,80 @@ export function WhatsAppBotView() {
                   onChange={(e) => setClosedAutoReplyMessage(e.target.value)}
                   placeholder="Mensagem enviada automaticamente fora do horário de funcionamento..." id="admin-views-whatsappbotview-805"
                 />
+              </div>
+            )}
+
+            <h3 className="admin-bot-settings-category">Contato pelo site (/contato)</h3>
+            <div className="admin-field wide">
+              <label className="admin-check">
+                <Checkbox
+                  checked={notifySiteContact}
+                  onCheckedChange={(checked) => setNotifySiteContact(checked === true)}
+                />
+                <span>Avisar no WhatsApp do responsável quando chegar mensagem pelo formulário do site</span>
+              </label>
+            </div>
+            {notifySiteContact && (
+              <div className="admin-field wide">
+                <label>Mensagem de alerta (contato do site)</label>
+                <textarea
+                  className="admin-textarea"
+                  rows={3}
+                  value={siteContactAlertMessage}
+                  onChange={(e) => setSiteContactAlertMessage(e.target.value)}
+                  placeholder="📩 *Novo contato pelo site*..."
+                />
+                <small style={{ color: "var(--admin-muted)" }}>Variáveis: {"{{nome}}"}, {"{{email}}"}, {"{{mensagem}}"} e {"{{oficina}}"}.</small>
+              </div>
+            )}
+
+            <h3 className="admin-bot-settings-category">Agrupamento de mensagens</h3>
+            <div className="admin-field wide">
+              <label className="admin-check">
+                <Checkbox
+                  checked={messageDebounceEnabled}
+                  onCheckedChange={(checked) => setMessageDebounceEnabled(checked === true)}
+                />
+                <span>Agrupar mensagens seguidas enviadas em sequência rápida antes da IA responder</span>
+              </label>
+            </div>
+            {messageDebounceEnabled && (
+              <div className="admin-field">
+                <label>Janela de espera (agrupamento)</label>
+                <select
+                  className="admin-select"
+                  value={messageDebounceMs}
+                  onChange={(e) => setMessageDebounceMs(Number(e.target.value))}
+                >
+                  <option value={1000}>1 segundo</option>
+                  <option value={1500}>1,5 segundo (Recomendado)</option>
+                  <option value={2000}>2 segundos</option>
+                  <option value={3000}>3 segundos</option>
+                </select>
+              </div>
+            )}
+
+            <h3 className="admin-bot-settings-category">Informações comerciais para a IA</h3>
+            <div className="admin-field wide">
+              <label className="admin-check">
+                <Checkbox
+                  checked={commercialInfoEnabled}
+                  onCheckedChange={(checked) => setCommercialInfoEnabled(checked === true)}
+                />
+                <span>Permitir que a IA informe regras comerciais da oficina (pagamento, peças, guincho)</span>
+              </label>
+            </div>
+            {commercialInfoEnabled && (
+              <div className="admin-field wide">
+                <label>Regras e informações comerciais</label>
+                <textarea
+                  className="admin-textarea"
+                  rows={4}
+                  value={commercialInfo}
+                  onChange={(e) => setCommercialInfo(e.target.value)}
+                  placeholder="Ex.: Aceitamos Pix, dinheiro, débito e crédito (parcelamento em até 6x sem juros acima de R$ 300). Não trabalhamos com peças usadas; consulte sobre peça trazida pelo cliente. Indicamos guincho parceiro..."
+                />
+                <small style={{ color: "var(--admin-muted)" }}>A IA consulta este texto automaticamente quando o cliente perguntar sobre pagamento, parcelamento, peças ou guincho.</small>
               </div>
             )}
           </div>

@@ -17,15 +17,27 @@ export async function GET(request: NextRequest) {
   if (!hasPanelPermission(staff.member, "bot", "read")) return NextResponse.json({ error: "Acesso negado." }, { status: 403 });
   const supabase = getServiceSupabase();
 
-  const { data, error } = await supabase
-    .from("whatsapp_bot_session")
-    .select("*")
-    .eq("id", "default")
-    .maybeSingle();
+  const [{ data, error }, { data: extrasRow }] = await Promise.all([
+    supabase
+      .from("whatsapp_bot_session")
+      .select("*")
+      .eq("id", "default")
+      .maybeSingle(),
+    supabase
+      .from("workshop_settings")
+      .select("value")
+      .eq("key", "bot_extras")
+      .maybeSingle(),
+  ]);
 
   if (error) {
     return databaseErrorResponse(error);
   }
+
+  const extrasDetails =
+    extrasRow?.value && typeof extrasRow.value === "object" && !Array.isArray(extrasRow.value)
+      ? ((extrasRow.value as Record<string, unknown>).details as Record<string, unknown> | undefined) ?? {}
+      : {};
 
   const isOnline = isBotHeartbeatFresh(data?.last_heartbeat);
 
@@ -62,6 +74,12 @@ export async function GET(request: NextRequest) {
           audio_voice: data.audio_voice,
           ai_paused_phones: data.ai_paused_phones ?? [],
           human_reply_pause_minutes: data.human_reply_pause_minutes ?? 30,
+          notify_on_site_contact: extrasDetails.notify_on_site_contact !== false,
+          site_contact_alert_message: typeof extrasDetails.site_contact_alert_message === "string" ? extrasDetails.site_contact_alert_message : "",
+          message_debounce_enabled: extrasDetails.message_debounce_enabled !== false,
+          message_debounce_ms: typeof extrasDetails.message_debounce_ms === "number" ? extrasDetails.message_debounce_ms : 1500,
+          commercial_info_enabled: extrasDetails.commercial_info_enabled !== false,
+          commercial_info: typeof extrasDetails.commercial_info === "string" ? extrasDetails.commercial_info : "",
         }
       : null,
   }, { headers: { "Cache-Control": "no-store" } });
@@ -287,7 +305,70 @@ export async function POST(request: NextRequest) {
       .select("*")
       .single();
     if (error) return databaseErrorResponse(error);
-    return NextResponse.json({ ok: true, session: data });
+
+    const hasExtras =
+      "notify_on_site_contact" in body ||
+      "site_contact_alert_message" in body ||
+      "message_debounce_enabled" in body ||
+      "message_debounce_ms" in body ||
+      "commercial_info_enabled" in body ||
+      "commercial_info" in body;
+
+    let savedExtras: Record<string, unknown> = {};
+    if (hasExtras) {
+      const { data: currentExtrasRow } = await supabase
+        .from("workshop_settings")
+        .select("value")
+        .eq("key", "bot_extras")
+        .maybeSingle();
+      const prev =
+        currentExtrasRow?.value && typeof currentExtrasRow.value === "object" && !Array.isArray(currentExtrasRow.value)
+          ? ((currentExtrasRow.value as Record<string, unknown>).details as Record<string, unknown> | undefined) ?? {}
+          : {};
+      savedExtras = { ...prev };
+
+      if (typeof body.notify_on_site_contact === "boolean") {
+        savedExtras.notify_on_site_contact = body.notify_on_site_contact;
+      }
+      if (typeof body.site_contact_alert_message === "string") {
+        if (body.site_contact_alert_message.length > 1000) {
+          return NextResponse.json({ error: "A mensagem de alerta de contato excede o limite." }, { status: 400 });
+        }
+        savedExtras.site_contact_alert_message = body.site_contact_alert_message.trim();
+      }
+      if (typeof body.message_debounce_enabled === "boolean") {
+        savedExtras.message_debounce_enabled = body.message_debounce_enabled;
+      }
+      if (typeof body.message_debounce_ms === "number") {
+        if (![0, 1000, 1500, 2000, 3000].includes(body.message_debounce_ms)) {
+          return NextResponse.json({ error: "Tempo de agrupamento inválido." }, { status: 400 });
+        }
+        savedExtras.message_debounce_ms = body.message_debounce_ms;
+      }
+      if (typeof body.commercial_info_enabled === "boolean") {
+        savedExtras.commercial_info_enabled = body.commercial_info_enabled;
+      }
+      if (typeof body.commercial_info === "string") {
+        if (body.commercial_info.length > 2000) {
+          return NextResponse.json({ error: "As informações comerciais excedem o limite." }, { status: 400 });
+        }
+        savedExtras.commercial_info = body.commercial_info.trim();
+      }
+
+      const { error: extrasError } = await supabase
+        .from("workshop_settings")
+        .upsert(
+          {
+            key: "bot_extras",
+            value: { details: savedExtras },
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "key" },
+        );
+      if (extrasError) return databaseErrorResponse(extrasError);
+    }
+
+    return NextResponse.json({ ok: true, session: { ...data, ...savedExtras } });
   }
 
   return NextResponse.json({ error: "Ação inválida." }, { status: 400 });

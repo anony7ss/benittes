@@ -64,8 +64,56 @@ export async function POST(request: NextRequest) {
       { scope: "contact-email", subject: email, maxHits: 3, windowSeconds: 900 },
     ]))) return rateLimitedResponse();
 
-    const { error } = await getServiceSupabase().from("contact_messages").insert({ name, email, message });
+    const supabase = getServiceSupabase();
+    const { error } = await supabase.from("contact_messages").insert({ name, email, message });
     if (error) return NextResponse.json({ error: "Não foi possível enviar a mensagem agora." }, { status: 503 });
+
+    // Aviso opcional no WhatsApp do responsável (configurável em /painel -> Bot)
+    try {
+      const [{ data: botCfg }, { data: extrasRow }] = await Promise.all([
+        supabase
+          .from("whatsapp_bot_session")
+          .select("owner_phone, automations_enabled")
+          .eq("id", "default")
+          .maybeSingle(),
+        supabase
+          .from("workshop_settings")
+          .select("value")
+          .eq("key", "bot_extras")
+          .maybeSingle(),
+      ]);
+      const extrasDetails =
+        extrasRow?.value && typeof extrasRow.value === "object" && !Array.isArray(extrasRow.value)
+          ? ((extrasRow.value as Record<string, unknown>).details as Record<string, unknown> | undefined) ?? {}
+          : {};
+      const notifyEnabled = extrasDetails.notify_on_site_contact !== false;
+      const rawOwner = String(botCfg?.owner_phone || "").replace(/\D/g, "");
+      const ownerPhone = rawOwner.length <= 11 && !rawOwner.startsWith("55") && rawOwner.length >= 10
+        ? `55${rawOwner}`
+        : rawOwner;
+
+      if (botCfg?.automations_enabled !== false && notifyEnabled && /^55\d{10,11}$/.test(ownerPhone)) {
+        const template = typeof extrasDetails.site_contact_alert_message === "string" && extrasDetails.site_contact_alert_message.trim()
+          ? extrasDetails.site_contact_alert_message.trim()
+          : "📩 *Novo contato pelo site*\nNome: {{nome}}\nE-mail: {{email}}\nMensagem: {{mensagem}}";
+        const alertText = template
+          .replace(/\{\{\s*nome\s*\}\}/gi, name)
+          .replace(/\{\{\s*email\s*\}\}/gi, email)
+          .replace(/\{\{\s*mensagem\s*\}\}/gi, message.slice(0, 600))
+          .replace(/\{\{\s*oficina\s*\}\}/gi, "Benittes Oficina Mecânica")
+          .trim();
+
+        await supabase.from("whatsapp_outbox").insert({
+          phone: ownerPhone,
+          message: alertText,
+          kind: "owner_contact",
+          status: "pending",
+        });
+      }
+    } catch {
+      // Não falha o formulário público caso o alerta falhe
+    }
+
     return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
   } catch {
     return NextResponse.json({ error: "Formulário temporariamente indisponível." }, { status: 503 });
