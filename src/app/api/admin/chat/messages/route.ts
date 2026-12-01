@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   applyChatRateLimit,
   authorizeChat,
+  brPhoneVariants,
   CHAT_NO_STORE,
   isValidChatPhone,
   mediaUrlForStoragePath,
@@ -29,10 +30,11 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Data de paginação inválida." }, { status: 400, headers: CHAT_NO_STORE });
   }
 
+  const variants = brPhoneVariants(phone);
   let query = getServiceSupabase()
     .from("whatsapp_messages")
     .select("id,phone,direction,sender_name,body,media_type,media_url,status,created_at,outbox_id")
-    .eq("phone", phone)
+    .in("phone", variants.length ? variants : [phone])
     .order("created_at", { ascending: false })
     .order("id", { ascending: false })
     .limit(limit + 1);

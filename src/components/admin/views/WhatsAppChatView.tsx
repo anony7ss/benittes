@@ -6,27 +6,37 @@ import {
   Archive,
   ArrowDown,
   ArrowLeft,
-  AudioLines,
   Bot,
+  Calendar,
+  Car,
   Check,
   CheckCheck,
   ChevronDown,
+  ChevronRight,
   CircleAlert,
+  ClipboardList,
   Clock3,
-  ImagePlus,
+  FileText,
   Info,
   LoaderCircle,
+  Lock,
   MessageCircle,
+  Mic,
   MoreHorizontal,
+  PanelRightClose,
+  Paperclip,
   Pause,
-  Phone,
+  Pencil,
   Play,
+  Plus,
   Search,
   Send,
+  SlidersHorizontal,
+  SquarePen,
   Trash2,
-  UserRound,
-  Video,
+  Wallet,
   X,
+  Zap,
 } from "lucide-react";
 import type { PanelMember } from "../../../lib/supabase";
 import { hasModulePermission } from "../../../admin/permissions";
@@ -52,6 +62,7 @@ type ChatMessage = {
 type ChatVehicle = { id: string; plate: string; make: string | null; model: string; year: number | null };
 type ChatConversation = {
   phone: string;
+  resolvedName?: string | null;
   unread: number;
   lastMessage: ChatMessage;
   client: { id: string; name: string; vehicles: ChatVehicle[] } | null;
@@ -137,21 +148,143 @@ function initials(name: string) {
 function conversationDisplayName(conversation: ChatConversation) {
   const savedName = conversation.client?.name.trim();
   if (savedName) return savedName;
+  const resolved = conversation.resolvedName?.trim();
+  if (resolved) return resolved;
   const senderName = conversation.lastMessage.direction === "incoming"
     ? conversation.lastMessage.senderName?.trim()
     : "";
-  if (senderName && !/^(?:oficina fechada(?:\s*\(autom[aá]tico\))?|mensagem autom[aá]tica|sistema)$/i.test(senderName)) return senderName;
+  if (senderName && !/^(?:cliente|contato|oficina fechada(?:\s*\(autom[aá]tico\))?|pausa \/ almoço(?:\s*\(autom[aá]tico\))?|mensagem autom[aá]tica|sistema|bot ia|equipe)$/i.test(senderName)) return senderName;
   return "Cliente";
 }
+
+const QUICK_REPLIES = [
+  "Olá! Como posso ajudar com o seu veículo hoje?",
+  "Seu orçamento já está pronto! Posso enviar os detalhes por aqui?",
+  "Seu veículo já está pronto para retirada na oficina!",
+  "Para agilizar, pode me informar a placa ou modelo/ano do veículo?",
+];
 
 function shortTime(value: string) {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return "";
   const today = new Date();
-  const isToday = date.toDateString() === today.toDateString();
-  return isToday
-    ? date.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })
-    : date.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  if (date.toDateString() === today.toDateString()) {
+    return date.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  }
+  if (date.toDateString() === yesterday.toDateString()) {
+    return "Ontem";
+  }
+  return date.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
+}
+
+function formatAudioClock(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const whole = Math.floor(seconds);
+  const mins = Math.floor(whole / 60);
+  const secs = whole % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+function AudioMessagePlayer({ src }: { src: string }) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [rate, setRate] = useState<1 | 1.5 | 2>(1);
+
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    const onTime = () => setCurrentTime(el.currentTime || 0);
+    const onMeta = () => setDuration(Number.isFinite(el.duration) ? el.duration : 0);
+    const onEnd = () => { setPlaying(false); setCurrentTime(0); };
+    const onPause = () => setPlaying(false);
+    const onPlay = () => setPlaying(true);
+    el.addEventListener("timeupdate", onTime);
+    el.addEventListener("loadedmetadata", onMeta);
+    el.addEventListener("durationchange", onMeta);
+    el.addEventListener("ended", onEnd);
+    el.addEventListener("pause", onPause);
+    el.addEventListener("play", onPlay);
+    return () => {
+      el.removeEventListener("timeupdate", onTime);
+      el.removeEventListener("loadedmetadata", onMeta);
+      el.removeEventListener("durationchange", onMeta);
+      el.removeEventListener("ended", onEnd);
+      el.removeEventListener("pause", onPause);
+      el.removeEventListener("play", onPlay);
+    };
+  }, []);
+
+  function togglePlay() {
+    const el = audioRef.current;
+    if (!el) return;
+    if (el.paused) {
+      el.playbackRate = rate;
+      void el.play().catch(() => setPlaying(false));
+    } else {
+      el.pause();
+    }
+  }
+
+  function seek(event: ChangeEvent<HTMLInputElement>) {
+    const el = audioRef.current;
+    const next = Number(event.target.value);
+    if (!el || !Number.isFinite(next)) return;
+    el.currentTime = next;
+    setCurrentTime(next);
+  }
+
+  function cycleRate() {
+    const next: 1 | 1.5 | 2 = rate === 1 ? 1.5 : rate === 1.5 ? 2 : 1;
+    setRate(next);
+    if (audioRef.current) audioRef.current.playbackRate = next;
+  }
+
+  const maxDuration = duration > 0 ? duration : 0;
+  const progress = maxDuration > 0 ? Math.min(100, (currentTime / maxDuration) * 100) : 0;
+
+  return (
+    <div className="wa-audio-player">
+      <audio ref={audioRef} preload="metadata" src={src} />
+      <button
+        type="button"
+        className="wa-audio-toggle"
+        onClick={togglePlay}
+        aria-label={playing ? "Pausar áudio" : "Reproduzir áudio"}
+      >
+        {playing ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" />}
+      </button>
+      <div className="wa-audio-track-wrap">
+        <input
+          type="range"
+          className="wa-audio-range"
+          min={0}
+          max={maxDuration || 100}
+          step={0.1}
+          value={maxDuration ? currentTime : 0}
+          onChange={seek}
+          disabled={!maxDuration}
+          aria-label="Progresso do áudio"
+          style={{ ["--wa-audio-progress" as string]: `${progress}%` }}
+        />
+        <div className="wa-audio-meta">
+          <span>{formatAudioClock(playing || currentTime > 0 ? currentTime : maxDuration)}</span>
+          {maxDuration > 0 && currentTime > 0 && <span>{formatAudioClock(maxDuration)}</span>}
+        </div>
+      </div>
+      <button
+        type="button"
+        className="wa-audio-rate"
+        onClick={cycleRate}
+        title="Velocidade de reprodução"
+      >
+        {rate}x
+      </button>
+    </div>
+  );
 }
 
 function mediaKind(file: File): { type: "image" | "audio" | "video"; mime: string } | null {
@@ -186,9 +319,13 @@ export function WhatsAppChatView({ member }: { member: PanelMember }) {
   const [bot, setBot] = useState<BotStatus>(null);
   const [selectedPhone, setSelectedPhone] = useState<string | null>(null);
   const [archivedView, setArchivedView] = useState(false);
+  const [unreadOnly, setUnreadOnly] = useState(false);
   const [savedSelection, setSavedSelection] = useState<SavedChatSelection | null>(null);
   const [selectionRestoreReady, setSelectionRestoreReady] = useState(false);
   const [search, setSearch] = useState("");
+  const [threadSearchOpen, setThreadSearchOpen] = useState(false);
+  const [threadSearch, setThreadSearch] = useState("");
+  const [quickRepliesOpen, setQuickRepliesOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
@@ -201,9 +338,12 @@ export function WhatsAppChatView({ member }: { member: PanelMember }) {
   const [pauseMinutes, setPauseMinutes] = useState(30);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [pauseMenuOpen, setPauseMenuOpen] = useState(false);
   const [noteDraft, setNoteDraft] = useState("");
   const [noteSaving, setNoteSaving] = useState(false);
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState("");
+  const [nameSaving, setNameSaving] = useState(false);
+  const [inboxMenuOpen, setInboxMenuOpen] = useState(false);
   const listBusy = useRef(false);
   const syncCursor = useRef<string | null>(null);
   const seenSyncMessageIds = useRef(new Map<string, number>());
@@ -439,7 +579,11 @@ export function WhatsAppChatView({ member }: { member: PanelMember }) {
   }, [selectedPhone, fetchThread]);
 
   useEffect(() => {
-    if (selected) setNoteDraft(selected.control.note);
+    if (selected) {
+      setNoteDraft(selected.control.note);
+      setEditingName(false);
+      setNameDraft(conversationDisplayName(selected) === "Cliente" ? "" : conversationDisplayName(selected));
+    }
   }, [selected?.phone, selected?.control.note]);
 
   useEffect(() => {
@@ -463,16 +607,22 @@ export function WhatsAppChatView({ member }: { member: PanelMember }) {
     streamRef.current?.getTracks().forEach((track) => track.stop());
   }, []);
 
+  const unreadConversationsCount = useMemo(
+    () => conversations.filter((conversation) => conversation.unread > 0).length,
+    [conversations],
+  );
+
   const filtered = useMemo(() => {
     const query = search.trim().toLocaleLowerCase("pt-BR");
     return [...conversations]
       .filter((conversation) => {
+        if (unreadOnly && !archivedView && conversation.unread <= 0) return false;
         if (!query) return true;
         const name = conversationDisplayName(conversation);
         return `${name} ${conversation.phone} ${conversation.lastMessage.body}`.toLocaleLowerCase("pt-BR").includes(query);
       })
       .sort((a, b) => new Date(b.lastMessage.createdAt).getTime() - new Date(a.lastMessage.createdAt).getTime());
-  }, [conversations, search]);
+  }, [conversations, search, unreadOnly, archivedView]);
 
   async function patchControl(action: string, extra: Record<string, unknown> = {}) {
     if (!selected) return;
@@ -697,41 +847,184 @@ export function WhatsAppChatView({ member }: { member: PanelMember }) {
   async function setPause(minutes: number) {
     try {
       await patchControl("pause", { minutes });
-      setPauseMenuOpen(false);
       setError("");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Não foi possível pausar o bot.");
     }
   }
 
+  async function saveContactName() {
+    if (!selected || nameSaving) return;
+    const clean = nameDraft.trim();
+    if (clean.length < 2) {
+      setError("Informe um nome ou apelido com pelo menos 2 caracteres.");
+      return;
+    }
+    setNameSaving(true);
+    try {
+      const response = await fetch("/api/admin/chat/control", {
+        method: "PATCH",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone: selected.phone, action: "rename", name: clean }),
+      });
+      await parseApiResponse(response);
+      setEditingName(false);
+      setError("");
+      await loadConversations(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Não foi possível salvar o apelido.");
+    } finally {
+      setNameSaving(false);
+    }
+  }
+
+  async function deleteUnnamedConversations() {
+    const unnamedPhones = conversations
+      .filter((c) => conversationDisplayName(c) === "Cliente")
+      .map((c) => c.phone);
+    if (unnamedPhones.length === 0) {
+      setInboxMenuOpen(false);
+      return;
+    }
+    const accepted = await confirmModal({
+      title: "Limpar conversas sem nome",
+      message: `Isso apagará do painel ${unnamedPhones.length} conversa(s) exibidas como "Cliente" (sem nome identificado). Essa ação não apaga mensagens no WhatsApp dos contatos.`,
+      confirmLabel: `Excluir ${unnamedPhones.length}`,
+      danger: true,
+    });
+    if (!accepted) return;
+    setBusy(true);
+    setInboxMenuOpen(false);
+    try {
+      const response = await fetch("/api/admin/chat/control", {
+        method: "DELETE",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phones: unnamedPhones, confirm: true }),
+      });
+      await parseApiResponse(response);
+      if (selectedPhone && unnamedPhones.includes(selectedPhone)) {
+        setSelectedPhone(null);
+        setMessages([]);
+      }
+      await loadConversations(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Não foi possível limpar as conversas sem nome.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const botConnected = bot?.status === "connected";
   const connectionLabel = botConnected ? "WhatsApp conectado" : bot?.status === "connecting" || bot?.status === "qr_ready" ? "WhatsApp conectando" : "WhatsApp desconectado";
-  const visibleMessages = useMemo(() => messages, [messages]);
+  const visibleMessages = useMemo(() => {
+    const q = threadSearch.trim().toLocaleLowerCase("pt-BR");
+    if (!threadSearchOpen || !q) return messages;
+    return messages.filter((m) => m.body.toLocaleLowerCase("pt-BR").includes(q));
+  }, [messages, threadSearchOpen, threadSearch]);
+
+  const selectedName = selected ? conversationDisplayName(selected) : "";
 
   return (
     <div className={`whatsapp-chat${selected ? " has-selection" : ""}${detailsOpen ? " details-open" : ""}`}>
+      {/* Coluna Esquerda: Conversas */}
       <aside className={`wa-inbox${selected ? " mobile-hidden" : ""}`} aria-label="Lista de conversas">
         <div className="wa-inbox-head">
           <div className="wa-inbox-title-row">
-            <div>
-              <h1>Chat</h1>
-              <p>Atendimento pelo WhatsApp</p>
+            <h1>Conversas</h1>
+            <div className="wa-inbox-head-actions">
+              <button
+                type="button"
+                className="wa-ghost-icon"
+                onClick={() => void loadConversations(false, "full")}
+                title="Atualizar conversas"
+                aria-label="Atualizar conversas"
+              >
+                <SquarePen size={16} />
+              </button>
+              <div className="wa-action-anchor">
+                <button
+                  type="button"
+                  className="wa-ghost-icon"
+                  onClick={() => setInboxMenuOpen((v) => !v)}
+                  title="Opções da lista"
+                  aria-label="Opções da lista"
+                >
+                  <MoreHorizontal size={16} />
+                </button>
+                {inboxMenuOpen && (
+                  <div className="wa-action-menu">
+                    <button
+                      type="button"
+                      onClick={() => { setArchivedView((v) => !v); setUnreadOnly(false); setSelectedPhone(null); setInboxMenuOpen(false); }}
+                    >
+                      <Archive size={14} />{archivedView ? "Ver conversas ativas" : "Ver arquivadas"}
+                    </button>
+                    {canWriteChat && conversations.some((c) => conversationDisplayName(c) === "Cliente") && (
+                      <button
+                        type="button"
+                        className="danger"
+                        onClick={() => void deleteUnnamedConversations()}
+                      >
+                        <Trash2 size={14} />Limpar sem nome ({conversations.filter((c) => conversationDisplayName(c) === "Cliente").length})
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
+
           <div className="wa-search-row">
             <label className="wa-search">
-              <Search size={15} />
-              <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar conversa" aria-label="Buscar conversa" />
-              {search && <button type="button" onClick={() => setSearch("")} aria-label="Limpar busca"><X size={14} /></button>}
+              <Search size={14} />
+              <input
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Buscar nome ou telefone..."
+                aria-label="Buscar nome ou telefone"
+              />
+              {search && (
+                <button type="button" onClick={() => setSearch("")} aria-label="Limpar busca">
+                  <X size={13} />
+                </button>
+              )}
             </label>
-            <button type="button" className={`wa-archive-toggle${archivedView ? " active" : ""}`} onClick={() => { setArchivedView((value) => !value); setSelectedPhone(null); }} title={archivedView ? "Ver conversas ativas" : "Ver conversas arquivadas"}>
-              <Archive size={16} />
+            <button
+              type="button"
+              className={`wa-filter-btn${unreadOnly ? " active" : ""}`}
+              onClick={() => { setArchivedView(false); setUnreadOnly((v) => !v); }}
+              title="Filtrar não lidas"
+              aria-label="Filtrar não lidas"
+            >
+              <SlidersHorizontal size={15} />
             </button>
           </div>
-          <div className="wa-inbox-status">
-            <span className={`wa-status-chip ${botConnected ? "connected" : "disconnected"}`}>{connectionLabel}</span>
-            <span>{filtered.length} {filtered.length === 1 ? "conversa" : "conversas"}</span>
-          </div>
+
+          <nav className="wa-inbox-tabs" aria-label="Filtros de conversa">
+            <button
+              type="button"
+              className={!archivedView && !unreadOnly ? "active" : ""}
+              onClick={() => { setArchivedView(false); setUnreadOnly(false); setSelectedPhone(null); }}
+            >
+              Todas {!archivedView ? conversations.length : ""}
+            </button>
+            <button
+              type="button"
+              className={!archivedView && unreadOnly ? "active" : ""}
+              onClick={() => { setArchivedView(false); setUnreadOnly(true); setSelectedPhone(null); }}
+            >
+              Não lidas {!archivedView && unreadConversationsCount > 0 ? unreadConversationsCount : ""}
+            </button>
+            <button
+              type="button"
+              className={archivedView ? "active" : ""}
+              onClick={() => { setArchivedView(true); setUnreadOnly(false); setSelectedPhone(null); }}
+            >
+              Arquivadas
+            </button>
+          </nav>
         </div>
 
         <div className="wa-conversation-list">
@@ -744,169 +1037,528 @@ export function WhatsAppChatView({ member }: { member: PanelMember }) {
                 type="button"
                 key={conversation.phone}
                 className={`wa-conversation${selectedItem ? " active" : ""}${conversation.unread ? " unread" : ""}`}
-                onClick={() => { setSelectedPhone(conversation.phone); setDetailsOpen(false); setMenuOpen(false); }}
-                initial={reducedMotion ? false : { opacity: 0, y: 5 }}
+                onClick={() => { setSelectedPhone(conversation.phone); setDetailsOpen(false); setMenuOpen(false); setThreadSearchOpen(false); setThreadSearch(""); }}
+                initial={reducedMotion ? false : { opacity: 0, y: 4 }}
                 animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: reducedMotion ? 0 : 0.17, delay: reducedMotion ? 0 : Math.min(index * 0.018, 0.2) }}
+                transition={{ duration: reducedMotion ? 0 : 0.15, delay: reducedMotion ? 0 : Math.min(index * 0.015, 0.18) }}
               >
                 <Avatar name={name} />
                 <span className="wa-conversation-copy">
-                  <span className="wa-conversation-name">{name}<small>{shortTime(conversation.lastMessage.createdAt)}</small></span>
-                  <span className="wa-conversation-preview">{preview || "Mensagem recebida"}</span>
-                  <span className="wa-conversation-meta">{conversation.control.aiPaused && <em><Pause size={10} /> Bot pausado</em>}{conversation.control.assignedTo && <em><UserRound size={10} /> Atribuída</em>}</span>
+                  <span className="wa-conversation-name">
+                    <span className="wa-conversation-title">{name}</span>
+                    <small>{shortTime(conversation.lastMessage.createdAt)}</small>
+                  </span>
+                  <span className="wa-conversation-bottom">
+                    <span className="wa-conversation-preview">{preview || "Mensagem recebida"}</span>
+                    {conversation.unread > 0 && (
+                      <span className="wa-unread-count">{conversation.unread > 99 ? "99+" : conversation.unread}</span>
+                    )}
+                  </span>
                 </span>
-                {conversation.unread > 0 && <span className="wa-unread-count">{conversation.unread > 99 ? "99+" : conversation.unread}</span>}
               </motion.button>
             );
           }) : (
             <div className="wa-inbox-empty">
               <MessageCircle size={22} />
-              <strong>{search ? "Nenhuma conversa encontrada" : archivedView ? "Sem conversas arquivadas" : "Ainda não há conversas"}</strong>
+              <strong>{search ? "Nenhuma conversa encontrada" : archivedView ? "Sem conversas arquivadas" : unreadOnly ? "Nenhuma mensagem não lida" : "Ainda não há conversas"}</strong>
               <span>{search ? "Tente buscar pelo nome ou telefone." : "Quando alguém enviar uma mensagem pelo WhatsApp, ela aparecerá aqui."}</span>
             </div>
           )}
         </div>
+
+        <footer className="wa-inbox-footer">
+          <span className={`wa-status-chip ${botConnected ? "connected" : "disconnected"}`}>
+            <i />
+            {connectionLabel}
+          </span>
+          {!botConnected && (
+            <a href={routeFor("bot")} className="wa-reconnect-link">
+              Reconectar
+            </a>
+          )}
+        </footer>
       </aside>
 
+      {/* Coluna Central: Mensagens + Composer */}
       <section className={`wa-thread${!selected ? " no-selection" : ""}${detailsOpen ? " mobile-thread-hidden" : ""}`} aria-label="Conversa">
         {selected ? (
           <>
             <header className="wa-thread-head">
-              <button type="button" className="wa-mobile-back" onClick={() => setSelectedPhone(null)} aria-label="Voltar às conversas"><ArrowLeft size={18} /></button>
-              <Avatar small name={conversationDisplayName(selected)} />
+              <button type="button" className="wa-mobile-back" onClick={() => setSelectedPhone(null)} aria-label="Voltar às conversas">
+                <ArrowLeft size={18} />
+              </button>
+              <Avatar small name={selectedName} />
               <div className="wa-thread-contact">
-                <strong>{conversationDisplayName(selected)}</strong>
-                <span>{formatPhone(selected.phone)}{selected.control.aiPaused ? " · Bot pausado" : " · Atualizando a cada poucos segundos"}</span>
+                <strong>{selectedName}</strong>
+                <span>{formatPhone(selected.phone)}</span>
               </div>
               <div className="wa-thread-actions">
+                <button
+                  type="button"
+                  className={`wa-ghost-icon${threadSearchOpen ? " active" : ""}`}
+                  onClick={() => { setThreadSearchOpen((v) => !v); if (threadSearchOpen) setThreadSearch(""); }}
+                  aria-label="Buscar na conversa"
+                  title="Buscar na conversa"
+                >
+                  <Search size={16} />
+                </button>
+
+                <button
+                  type="button"
+                  className={`wa-ghost-icon wa-details-toggle${detailsOpen ? " active" : ""}`}
+                  onClick={() => setDetailsOpen((value) => !value)}
+                  aria-label="Detalhes do contato"
+                  title="Detalhes do contato"
+                >
+                  <Info size={16} />
+                </button>
+
                 <div className="wa-action-anchor">
-                  <button type="button" className={`wa-icon-action${selected.control.aiPaused ? " selected" : ""}`} onClick={() => selected.control.aiPaused ? void patchControl("resume").catch((reason) => setError(reason.message)) : setPauseMenuOpen((value) => !value)} title={selected.control.aiPaused ? "Reativar bot" : "Pausar bot"} aria-label={selected.control.aiPaused ? "Reativar bot" : "Pausar bot"} disabled={!canWriteChat}>
-                    {selected.control.aiPaused ? <Play size={17} /> : <Bot size={17} />}
+                  <button
+                    type="button"
+                    className="wa-ghost-icon"
+                    onClick={() => setMenuOpen((value) => !value)}
+                    aria-label="Mais ações"
+                    disabled={!canWriteChat}
+                  >
+                    <MoreHorizontal size={17} />
                   </button>
-                  {pauseMenuOpen && !selected.control.aiPaused && (
-                    <div className="wa-action-menu wa-pause-menu">
-                      <strong>Pausar respostas automáticas</strong>
-                      {PAUSE_OPTIONS.map((option) => <button type="button" key={option.value} onClick={() => void setPause(option.value)}><Clock3 size={14} />{option.label}</button>)}
+                  {menuOpen && (
+                    <div className="wa-action-menu">
+                      <button type="button" onClick={() => void toggleArchive()} disabled={!canWriteChat}>
+                        <Archive size={14} />{selected.control.archived ? "Restaurar conversa" : "Arquivar conversa"}
+                      </button>
+                      <button type="button" className="danger" onClick={() => void deleteConversation()} disabled={!canWriteChat}>
+                        <Trash2 size={14} />Excluir histórico
+                      </button>
                     </div>
                   )}
                 </div>
-                <button type="button" className={`wa-icon-action wa-details-toggle${detailsOpen ? " selected" : ""}`} onClick={() => setDetailsOpen((value) => !value)} aria-label="Ver contato" title="Informações do contato"><Info size={17} /></button>
-                <div className="wa-action-anchor">
-                  <button type="button" className="wa-icon-action" onClick={() => setMenuOpen((value) => !value)} aria-label="Mais ações" disabled={!canWriteChat}><MoreHorizontal size={19} /></button>
-                  {menuOpen && <div className="wa-action-menu">
-                    <button type="button" onClick={() => void toggleArchive()} disabled={!canWriteChat}><Archive size={14} />{selected.control.archived ? "Restaurar conversa" : "Arquivar conversa"}</button>
-                    <button type="button" className="danger" onClick={() => void deleteConversation()} disabled={!canWriteChat}><Trash2 size={14} />Excluir histórico</button>
-                  </div>}
-                </div>
               </div>
             </header>
+
+            {threadSearchOpen && (
+              <div className="wa-thread-search-bar">
+                <Search size={14} />
+                <input
+                  value={threadSearch}
+                  onChange={(e) => setThreadSearch(e.target.value)}
+                  placeholder="Buscar mensagem nesta conversa..."
+                  autoFocus
+                />
+                {threadSearch && (
+                  <button type="button" onClick={() => setThreadSearch("")} aria-label="Limpar busca">
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+            )}
 
             <div className="wa-message-scroll" ref={scrollRef}>
               {loadingMessages ? (
                 <div className="wa-message-skeleton"><i /><i /><i /><i /></div>
               ) : visibleMessages.length ? (
                 <>
-                  {hasOlderMessages && <button type="button" className="wa-load-older" onClick={() => void loadOlderMessages()} disabled={busy}><ArrowDown size={13} /> Carregar mensagens anteriores</button>}
+                  {hasOlderMessages && !threadSearch && (
+                    <button type="button" className="wa-load-older" onClick={() => void loadOlderMessages()} disabled={busy}>
+                      <ArrowDown size={13} /> Carregar mensagens anteriores
+                    </button>
+                  )}
                   {visibleMessages.map((message, index) => {
                     const previous = visibleMessages[index - 1];
                     const dateLabel = new Date(message.createdAt).toLocaleDateString("pt-BR", { day: "2-digit", month: "long", year: "numeric" });
                     const previousDateLabel = previous ? new Date(previous.createdAt).toLocaleDateString("pt-BR", { day: "2-digit", month: "long", year: "numeric" }) : null;
                     const showDate = !previous || dateLabel !== previousDateLabel;
                     const attachmentBody = /^\[(imagem|áudio|video|vídeo).*(enviada|enviado|recebida|recebido)\]$/i.test(message.body.trim()) || /^🎤 Áudio enviado$/i.test(message.body.trim());
+                    const isAiMessage = message.direction === "outgoing" && /^(?:bot ia|assistente virtual|oficina fechada|pausa \/ almoço)/i.test(String(message.senderName || "Bot IA"));
+                    const showSenderTag = message.direction === "outgoing" && (!previous || previous.direction !== "outgoing" || showDate);
                     return (
                       <div key={message.id} className="wa-message-row-wrap">
                         {showDate && <span className="wa-date-separator">{dateLabel}</span>}
                         <motion.div
                           className={`wa-message-row ${message.direction === "outgoing" ? "outgoing" : "incoming"}`}
-                          initial={reducedMotion ? false : { opacity: 0, y: 7, scale: 0.99 }}
+                          initial={reducedMotion ? false : { opacity: 0, y: 6, scale: 0.99 }}
                           animate={{ opacity: 1, y: 0, scale: 1 }}
-                          transition={{ duration: reducedMotion ? 0 : 0.18 }}
+                          transition={{ duration: reducedMotion ? 0 : 0.16 }}
                         >
-                          <article className="wa-message-bubble">
-                            {message.mediaType === "image" && message.mediaUrl && <a href={message.mediaUrl} target="_blank" rel="noreferrer" className="wa-message-image-link"><img src={message.mediaUrl} alt="Imagem enviada na conversa" loading="lazy" /></a>}
-                            {message.mediaType === "audio" && message.mediaUrl && <audio className="wa-message-audio" controls preload="metadata" src={message.mediaUrl} />}
-                            {message.mediaType === "video" && message.mediaUrl && <video className="wa-message-video" controls preload="metadata" src={message.mediaUrl} />}
-                            {message.mediaType && !message.mediaUrl && <span className="wa-attachment-unavailable">{message.mediaType === "image" ? <ImagePlus size={15} /> : message.mediaType === "video" ? <Video size={15} /> : <AudioLines size={15} />} Arquivo sem prévia salva</span>}
-                            {message.body && !attachmentBody && <p>{message.body}</p>}
-                            <footer><time dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</time>{message.direction === "outgoing" && <span className={message.status === "failed" ? "failed" : ""} title={message.status === "queued" ? "Na fila" : message.status === "failed" ? "Falha no envio" : message.status === "read" ? "Lida" : message.status === "delivered" ? "Entregue" : "Enviada"}>{message.status === "queued" ? <Clock3 size={12} /> : message.status === "failed" ? <CircleAlert size={13} /> : message.status === "read" ? <CheckCheck size={14} /> : <Check size={13} />}</span>}</footer>
-                          </article>
+                          <div className="wa-message-col">
+                            {showSenderTag && (
+                              <span className="wa-sender-tag">
+                                <Bot size={12} />
+                                {isAiMessage ? "Assistente virtual" : message.senderName || "Equipe"}
+                              </span>
+                            )}
+                            <article className="wa-message-bubble">
+                              {message.mediaType === "image" && message.mediaUrl && <a href={message.mediaUrl} target="_blank" rel="noreferrer" className="wa-message-image-link"><img src={message.mediaUrl} alt="Imagem enviada na conversa" loading="lazy" /></a>}
+                              {message.mediaType === "audio" && message.mediaUrl && <AudioMessagePlayer src={message.mediaUrl} />}
+                              {message.mediaType === "video" && message.mediaUrl && <video className="wa-message-video" controls preload="metadata" src={message.mediaUrl} />}
+                              {message.body && (!attachmentBody || !message.mediaUrl) && <p>{message.body}</p>}
+                              <footer>
+                                <time dateTime={message.createdAt}>
+                                  {new Date(message.createdAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}
+                                </time>
+                                {message.direction === "outgoing" && (
+                                  <span
+                                    className={message.status === "failed" ? "failed" : ""}
+                                    title={message.status === "queued" ? "Na fila" : message.status === "failed" ? "Falha no envio" : message.status === "read" ? "Lida" : message.status === "delivered" ? "Entregue" : "Enviada"}
+                                  >
+                                    {message.status === "queued" ? <Clock3 size={12} /> : message.status === "failed" ? <CircleAlert size={13} /> : message.status === "read" ? <CheckCheck size={14} /> : <Check size={13} />}
+                                  </span>
+                                )}
+                              </footer>
+                            </article>
+                          </div>
                         </motion.div>
                       </div>
                     );
                   })}
                 </>
               ) : (
-                <div className="wa-thread-empty"><MessageCircle size={25} /><strong>Comece o atendimento</strong><span>Envie uma mensagem para iniciar a conversa. O bot ficará pausado pelo tempo escolhido.</span></div>
+                <div className="wa-thread-empty">
+                  <MessageCircle size={25} />
+                  <strong>{threadSearch ? "Nenhuma mensagem encontrada" : "Comece o atendimento"}</strong>
+                  <span>{threadSearch ? "Tente outro termo na busca." : "Envie uma mensagem para iniciar a conversa. O bot ficará pausado pelo tempo escolhido."}</span>
+                </div>
               )}
             </div>
 
-            {error && <div className="wa-error" role="alert"><CircleAlert size={15} /><span>{error}</span><button type="button" onClick={() => setError("")} aria-label="Fechar aviso"><X size={14} /></button></div>}
+            {error && (
+              <div className="wa-error" role="alert">
+                <CircleAlert size={15} />
+                <span>{error}</span>
+                <button type="button" onClick={() => setError("")} aria-label="Fechar aviso"><X size={14} /></button>
+              </div>
+            )}
 
             <div className="wa-composer-area">
-              <div className="wa-composer-options">
-                <span className="wa-pause-description">{canWriteChat ? <><Pause size={14} /> Pausar bot ao responder</> : "Acesso somente para visualizar"}</span>
-                <label className="wa-pause-select-label">
-                  <span className="wa-pause-visible-label">Pausar por</span>
-                  <select aria-label="Duração da pausa do bot após enviar" value={pauseMinutes} onChange={(event) => setPauseMinutes(Number(event.target.value))} disabled={!canWriteChat}>
-                    {PAUSE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                  </select>
-                  <ChevronDown size={12} />
-                </label>
+              <div className="wa-composer-status-strip">
+                <span className="wa-pause-description">
+                  <Bot size={14} />
+                  {selected.control.aiPaused ? "Atendimento humano (bot pausado)" : "Atendimento automatizado"}
+                </span>
+                <div className="wa-composer-status-actions">
+                  {selected.control.aiPaused ? (
+                    <button
+                      type="button"
+                      className="wa-takeover-btn"
+                      onClick={() => void patchControl("resume").catch((reason) => setError(reason.message))}
+                      disabled={!canWriteChat}
+                    >
+                      Reativar bot
+                    </button>
+                  ) : (
+                    <>
+                      <label className="wa-pause-select-label">
+                        <select
+                          aria-label="Duração da pausa do bot"
+                          value={pauseMinutes}
+                          onChange={(event) => setPauseMinutes(Number(event.target.value))}
+                          disabled={!canWriteChat}
+                        >
+                          {PAUSE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                        </select>
+                        <ChevronDown size={12} />
+                      </label>
+                      <button
+                        type="button"
+                        className="wa-takeover-btn"
+                        onClick={() => void setPause(pauseMinutes)}
+                        disabled={!canWriteChat}
+                      >
+                        Assumir atendimento
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
+
               {busy && <div className="wa-upload-track"><motion.i initial={{ x: "-70%" }} animate={{ x: "160%" }} transition={{ repeat: Infinity, duration: 1.15, ease: "easeInOut" }} /></div>}
-              {recording && <div className="wa-recording-bar"><span className="wa-record-dot" /> Gravando áudio <b>{String(Math.floor(recordSeconds / 60)).padStart(2, "0")}:{String(recordSeconds % 60).padStart(2, "0")}</b><span>Toque no microfone para enviar</span></div>}
-              <div className="wa-composer">
+              {recording && (
+                <div className="wa-recording-bar">
+                  <span className="wa-record-dot" /> Gravando áudio{" "}
+                  <b>{String(Math.floor(recordSeconds / 60)).padStart(2, "0")}:{String(recordSeconds % 60).padStart(2, "0")}</b>
+                  <span>Toque no microfone para enviar</span>
+                </div>
+              )}
+
+              <div className="wa-composer-box">
                 <input ref={fileInputRef} type="file" accept="image/*,video/mp4,video/webm,audio/*" hidden onChange={(event) => void handleFileChange(event)} />
-                <button type="button" className="wa-composer-icon" onClick={() => fileInputRef.current?.click()} disabled={!selected || busy || recording || !canWriteChat} aria-label="Anexar arquivo" title="Enviar foto, vídeo ou áudio"><ImagePlus size={18} /></button>
-                <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => void handleComposerKey(event)} placeholder={canWriteChat ? "Digite uma mensagem" : "Acesso somente para visualizar"} rows={1} aria-label="Mensagem para enviar" disabled={!selected || recording || !canWriteChat} />
-                {draft.trim() ? (
-                  <button type="button" className="wa-send-button" onClick={() => void sendText()} disabled={!selected || busy || !canWriteChat} aria-label="Enviar mensagem" title="Enviar mensagem">{busy ? <LoaderCircle className="wa-spin" size={17} /> : <Send size={17} />}</button>
-                ) : (
-                  <button type="button" className={`wa-mic-button${recording ? " recording" : ""}`} onClick={() => void toggleRecorder()} disabled={!selected || busy || !canWriteChat} aria-label={recording ? "Parar e enviar áudio" : "Gravar áudio"} title={recording ? "Parar e enviar" : "Gravar áudio"}>{recording ? <X size={17} /> : <AudioLines size={18} />}</button>
-                )}
+                <textarea
+                  value={draft}
+                  onChange={(event) => setDraft(event.target.value)}
+                  onKeyDown={(event) => void handleComposerKey(event)}
+                  placeholder={canWriteChat ? "Escreva uma mensagem..." : "Acesso somente para visualizar"}
+                  rows={1}
+                  aria-label="Mensagem para enviar"
+                  disabled={!selected || recording || !canWriteChat}
+                />
+                <div className="wa-composer-toolbar">
+                  <div className="wa-composer-tools-left">
+                    <button
+                      type="button"
+                      className="wa-composer-icon"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={!selected || busy || recording || !canWriteChat}
+                      aria-label="Anexar arquivo"
+                      title="Enviar foto, vídeo ou áudio"
+                    >
+                      <Paperclip size={16} />
+                    </button>
+                    <div className="wa-action-anchor">
+                      <button
+                        type="button"
+                        className={`wa-composer-icon${quickRepliesOpen ? " active" : ""}`}
+                        onClick={() => setQuickRepliesOpen((v) => !v)}
+                        disabled={!selected || !canWriteChat}
+                        aria-label="Respostas rápidas"
+                        title="Respostas rápidas"
+                      >
+                        <Zap size={16} />
+                      </button>
+                      {quickRepliesOpen && (
+                        <div className="wa-quick-replies-menu">
+                          <strong>Respostas rápidas</strong>
+                          {QUICK_REPLIES.map((tpl) => (
+                            <button
+                              type="button"
+                              key={tpl}
+                              onClick={() => {
+                                setDraft((prev) => (prev ? `${prev} ${tpl}` : tpl));
+                                setQuickRepliesOpen(false);
+                              }}
+                            >
+                              {tpl}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="wa-composer-tools-right">
+                    <button
+                      type="button"
+                      className={`wa-composer-icon wa-mic-button${recording ? " recording" : ""}`}
+                      onClick={() => void toggleRecorder()}
+                      disabled={!selected || busy || !canWriteChat}
+                      aria-label={recording ? "Parar e enviar áudio" : "Gravar áudio"}
+                      title={recording ? "Parar e enviar" : "Gravar áudio"}
+                    >
+                      {recording ? <X size={16} /> : <Mic size={16} />}
+                    </button>
+                    <button
+                      type="button"
+                      className="wa-send-button"
+                      onClick={() => void sendText()}
+                      disabled={!selected || busy || !draft.trim() || !canWriteChat}
+                      aria-label="Enviar mensagem"
+                      title="Enviar mensagem"
+                    >
+                      {busy ? <LoaderCircle className="wa-spin" size={16} /> : <Send size={15} />}
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           </>
         ) : (
-          <div className="wa-no-thread"><div><MessageCircle size={29} /><strong>{archivedView ? "Selecione uma conversa arquivada" : "Suas conversas do WhatsApp"}</strong><span>Escolha uma conversa na lista para ver as mensagens e responder por aqui.</span></div></div>
+          <div className="wa-no-thread">
+            <div>
+              <MessageCircle size={29} />
+              <strong>{archivedView ? "Selecione uma conversa arquivada" : "Suas conversas do WhatsApp"}</strong>
+              <span>Escolha uma conversa na lista para ver as mensagens e responder por aqui.</span>
+            </div>
+          </div>
         )}
       </section>
 
+      {/* Coluna Direita: Detalhes do contato */}
       {selected && (
         <aside className="wa-contact-panel" aria-label="Detalhes do contato">
           <div className="wa-contact-head">
-            <span>Contato</span>
-            <button type="button" className="wa-icon-action wa-contact-close" onClick={() => setDetailsOpen(false)} aria-label="Fechar informações"><X size={17} /></button>
+            <span>Detalhes do contato</span>
+            <button type="button" className="wa-ghost-icon wa-contact-close" onClick={() => setDetailsOpen(false)} aria-label="Fechar detalhes">
+              <PanelRightClose size={16} />
+            </button>
           </div>
+
           <div className="wa-contact-profile">
-            <Avatar name={conversationDisplayName(selected)} />
-            <strong>{conversationDisplayName(selected)}</strong>
-            <span><Phone size={12} /> {formatPhone(selected.phone)}</span>
+            <Avatar name={selectedName} />
+            <div className="wa-contact-profile-copy">
+              {editingName ? (
+                <div className="wa-inline-rename">
+                  <input
+                    value={nameDraft}
+                    onChange={(e) => setNameDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") { e.preventDefault(); void saveContactName(); }
+                      if (e.key === "Escape") setEditingName(false);
+                    }}
+                    placeholder="Nome ou apelido..."
+                    maxLength={120}
+                    autoFocus
+                  />
+                  <button type="button" onClick={() => void saveContactName()} disabled={nameSaving} title="Salvar nome">
+                    {nameSaving ? <LoaderCircle className="wa-spin" size={13} /> : <Check size={13} />}
+                  </button>
+                  <button type="button" onClick={() => setEditingName(false)} title="Cancelar">
+                    <X size={13} />
+                  </button>
+                </div>
+              ) : (
+                <div className="wa-contact-name-row">
+                  <strong>{selectedName}</strong>
+                  {canWriteChat && (
+                    <button
+                      type="button"
+                      className="wa-rename-btn"
+                      onClick={() => {
+                        setNameDraft(selectedName === "Cliente" ? "" : selectedName);
+                        setEditingName(true);
+                      }}
+                      title="Definir nome ou apelido"
+                      aria-label="Definir nome ou apelido"
+                    >
+                      <Pencil size={12} />
+                    </button>
+                  )}
+                </div>
+              )}
+              <span>{formatPhone(selected.phone)}</span>
+              {selected.client ? (
+                <a
+                  href={`${routeFor("clientes")}?ver-proprietario=1`}
+                  className="wa-contact-link"
+                  onClick={(event) => {
+                    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                    if (selected.client?.name) saveVehicleOwnerLookup(selected.client.name);
+                  }}
+                >
+                  Abrir cadastro
+                </a>
+              ) : canWriteChat ? (
+                <button
+                  type="button"
+                  className="wa-contact-link-btn"
+                  onClick={() => {
+                    setNameDraft(selectedName === "Cliente" ? "" : selectedName);
+                    setEditingName(true);
+                  }}
+                >
+                  Definir apelido / salvar
+                </button>
+              ) : (
+                <a href={routeFor("clientes")} className="wa-contact-link">
+                  Vincular cadastro
+                </a>
+              )}
+            </div>
           </div>
-          <div className="wa-contact-info">
-            <label>Atendimento</label>
-            <span className={`wa-control-state${selected.control.aiPaused ? " paused" : ""}`}><i />{selected.control.aiPaused ? "Bot pausado" : "Bot ativo"}</span>
-            {selected.control.aiPaused && selected.control.aiPausedUntil && <small>Retoma {new Date(selected.control.aiPausedUntil).toLocaleString("pt-BR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</small>}
+
+          <div className="wa-contact-section">
+            <span className="wa-section-title">Atendimento</span>
+            <div className="wa-contact-field">
+              <label htmlFor="wa-assign-select">Responsável</label>
+              <select
+                id="wa-assign-select"
+                value={selected.control.assignedTo || ""}
+                onChange={(event) => void patchControl("assign", { memberId: event.target.value || null }).catch((reason) => setError(reason.message))}
+                disabled={!canWriteChat}
+              >
+                <option value="">Sem responsável</option>
+                {team.map((person) => <option key={person.user_id} value={person.user_id}>{person.full_name || person.email}</option>)}
+              </select>
+            </div>
           </div>
-          <div className="wa-contact-info">
-            <label>Responsável</label>
-            <select value={selected.control.assignedTo || ""} onChange={(event) => void patchControl("assign", { memberId: event.target.value || null }).catch((reason) => setError(reason.message))} aria-label="Responsável pela conversa" disabled={!canWriteChat}>
-              <option value="">Sem responsável</option>
-              {team.map((person) => <option key={person.user_id} value={person.user_id}>{person.full_name || person.email}</option>)}
-            </select>
+
+          <div className="wa-contact-section">
+            <div className="wa-contact-row-between">
+              <span className="wa-section-title">Veículos</span>
+              <a href={routeFor("veiculos")} className="wa-ghost-icon small" title="Cadastrar veículo" aria-label="Cadastrar veículo">
+                <Plus size={15} />
+              </a>
+            </div>
+            {selected.client?.vehicles.length ? (
+              <div className="wa-vehicle-list">
+                {selected.client.vehicles.map((vehicle) => (
+                  <div key={vehicle.id} className="wa-contact-vehicle-card">
+                    <Car size={16} />
+                    <div>
+                      <b>{[vehicle.make, vehicle.model, vehicle.year].filter(Boolean).join(" ") || vehicle.plate}</b>
+                      <span>{vehicle.plate}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="wa-contact-vehicle-card empty">
+                <Car size={16} />
+                <div>
+                  <b>Nenhum veículo vinculado</b>
+                  <span>Telefone sem veículo cadastrado</span>
+                  <a href={routeFor("veiculos")} className="wa-contact-link">Cadastrar veículo</a>
+                </div>
+              </div>
+            )}
           </div>
-          <div className="wa-contact-info">
-            <label>Veículos cadastrados</label>
-            {selected.client?.vehicles.length ? selected.client.vehicles.map((vehicle) => <div key={vehicle.id} className="wa-contact-vehicle"><b>{vehicle.plate}</b><span>{[vehicle.make, vehicle.model, vehicle.year].filter(Boolean).join(" · ")}</span></div>) : <small>{selected.client ? "Nenhum veículo associado." : "Este telefone ainda não está associado a um cadastro."}</small>}
+
+          <div className="wa-contact-section">
+            <span className="wa-section-title">Ações rápidas</span>
+            <nav className="wa-quick-actions" aria-label="Ações rápidas">
+              <a href={routeFor("orcamentos")} className="wa-quick-action-row">
+                <FileText size={15} />
+                <span>Criar orçamento</span>
+                <ChevronRight size={14} />
+              </a>
+              <a href={routeFor("agendamentos")} className="wa-quick-action-row">
+                <Calendar size={15} />
+                <span>Agendar serviço</span>
+                <ChevronRight size={14} />
+              </a>
+              <a href={routeFor("ordens")} className="wa-quick-action-row">
+                <ClipboardList size={15} />
+                <span>Histórico de serviços</span>
+                <ChevronRight size={14} />
+              </a>
+              <a href={routeFor("financeiro")} className="wa-quick-action-row">
+                <Wallet size={15} />
+                <span>Consultar pendências</span>
+                <ChevronRight size={14} />
+              </a>
+            </nav>
           </div>
-          {selected.client && <a className="wa-client-link" href={`${routeFor("clientes")}?ver-proprietario=1`} onClick={(event) => {
-            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-            if (selected.client?.name) saveVehicleOwnerLookup(selected.client.name);
-          }}>Abrir cadastro do cliente <ArrowDown size={13} /></a>}
-          <div className="wa-contact-info wa-note-box">
-            <label htmlFor="wa-internal-note">Observação interna</label>
-            <textarea id="wa-internal-note" maxLength={2000} value={noteDraft} onChange={(event) => setNoteDraft(event.target.value)} placeholder="Anotações visíveis apenas para a equipe" disabled={!canWriteChat} />
-            <button type="button" className="wa-save-note" onClick={() => void saveNote()} disabled={!canWriteChat || noteSaving || noteDraft === selected.control.note}>{noteSaving ? <LoaderCircle className="wa-spin" size={14} /> : <Check size={14} />} Salvar observação</button>
+
+          <div className="wa-contact-section wa-note-section">
+            <div className="wa-contact-row-between">
+              <span className="wa-section-title">Observações internas</span>
+              {noteDraft !== selected.control.note && (
+                <button
+                  type="button"
+                  className="wa-save-note-inline"
+                  onClick={() => void saveNote()}
+                  disabled={!canWriteChat || noteSaving}
+                  title="Salvar anotação"
+                >
+                  {noteSaving ? <LoaderCircle className="wa-spin" size={14} /> : <Check size={14} />}
+                </button>
+              )}
+            </div>
+            <textarea
+              id="wa-internal-note"
+              maxLength={2000}
+              value={noteDraft}
+              onChange={(event) => setNoteDraft(event.target.value)}
+              onBlur={() => {
+                if (canWriteChat && noteDraft !== selected.control.note && !noteSaving) {
+                  void saveNote();
+                }
+              }}
+              placeholder="Adicionar uma anotação sobre o cliente..."
+              disabled={!canWriteChat}
+            />
+            <span className="wa-note-hint">
+              <Lock size={12} /> Visível apenas para a equipe.
+            </span>
           </div>
         </aside>
       )}

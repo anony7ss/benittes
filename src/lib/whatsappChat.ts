@@ -9,6 +9,44 @@ export function normalizeChatPhone(value: unknown): string {
   return typeof value === "string" ? normalizeBrPhone(value) : "";
 }
 
+export function canonicalBrPhone(value: unknown): string {
+  const clean = normalizeChatPhone(value);
+  if (!clean) return "";
+  if (clean.startsWith("55") && clean.length === 12) {
+    const ddd = clean.slice(2, 4);
+    const num = clean.slice(4);
+    if (/^[6-9]\d{7}$/.test(num)) {
+      return `55${ddd}9${num}`;
+    }
+  }
+  return clean;
+}
+
+export function brPhoneVariants(value: unknown): string[] {
+  const raw = typeof value === "string" ? value.replace(/\D/g, "") : "";
+  const clean = normalizeChatPhone(value);
+  const canonical = canonicalBrPhone(value);
+  const set = new Set<string>();
+  for (const digits of [raw, clean, canonical]) {
+    if (!digits) continue;
+    set.add(digits);
+    const with55 = digits.length <= 11 && !digits.startsWith("55") ? `55${digits}` : digits;
+    const local = with55.startsWith("55") ? with55.slice(2) : with55;
+    set.add(with55);
+    set.add(local);
+    if (local.length === 11 && local[2] === "9") {
+      const noNine = `${local.slice(0, 2)}${local.slice(3)}`;
+      set.add(noNine);
+      set.add(`55${noNine}`);
+    } else if (local.length === 10 && /^[6-9]/.test(local.slice(2))) {
+      const withNine = `${local.slice(0, 2)}9${local.slice(2)}`;
+      set.add(withNine);
+      set.add(`55${withNine}`);
+    }
+  }
+  return [...set];
+}
+
 export function isValidChatPhone(phone: string): boolean {
   return /^55\d{10,11}$/.test(phone);
 }

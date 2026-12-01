@@ -273,8 +273,9 @@ export async function registrarMensagemChat({
   insertOnly = false,
 }) {
   try {
-    const cleanPhone = String(phone || '').replace(/\D/g, '');
-    if (!cleanPhone || !['incoming', 'outgoing'].includes(direction)) return;
+    let cleanPhone = String(phone || '').replace(/\D/g, '');
+    if (cleanPhone.length === 10 || cleanPhone.length === 11) cleanPhone = `55${cleanPhone}`;
+    if (!/^55\d{10,11}$/.test(cleanPhone) || !['incoming', 'outgoing'].includes(direction)) return;
     const payload = {
       phone: cleanPhone,
       direction,
