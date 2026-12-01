@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { clientAddress, enforceRateLimits, rateLimitedResponse } from "../../../../lib/security/http";
+import { REDIS_KEYS, redisCacheGetJson, redisCacheSetJson } from "../../../../lib/redis";
 
 function getAdminClient() {
   const url = (
@@ -35,6 +36,11 @@ export async function GET(request: NextRequest) {
       { scope: "public-tv-ip", subject: clientAddress(request), maxHits: 180, windowSeconds: 300 },
     ]))) return rateLimitedResponse();
 
+    const cached = await redisCacheGetJson<Record<string, unknown>>(REDIS_KEYS.publicTv);
+    if (cached) {
+      return NextResponse.json(cached, { headers: { "Cache-Control": "no-store, max-age=0" } });
+    }
+
     const supabase = getAdminClient();
     const { data, error } = await supabase
       .from("work_orders")
@@ -48,13 +54,15 @@ export async function GET(request: NextRequest) {
     }
 
     const rows = data ?? [];
+    const payload = {
+      inBox: rows.filter((r) => r.status === "em_andamento").map((r) => publicBoardRow(r)),
+      waiting: rows.filter((r) => r.status === "novo" || r.status === "aguardando").map((r) => publicBoardRow(r)),
+      ready: rows.filter((r) => r.status === "concluido").slice(0, 10).map((r) => publicBoardRow(r)),
+      updatedAt: new Date().toISOString(),
+    };
+    await redisCacheSetJson(REDIS_KEYS.publicTv, payload, 30);
     return NextResponse.json(
-      {
-        inBox: rows.filter((r) => r.status === "em_andamento").map((r) => publicBoardRow(r)),
-        waiting: rows.filter((r) => r.status === "novo" || r.status === "aguardando").map((r) => publicBoardRow(r)),
-        ready: rows.filter((r) => r.status === "concluido").slice(0, 10).map((r) => publicBoardRow(r)),
-        updatedAt: new Date().toISOString(),
-      },
+      payload,
       { headers: { "Cache-Control": "no-store, max-age=0" } },
     );
   } catch {

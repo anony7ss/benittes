@@ -3,6 +3,8 @@ import Redis from "ioredis";
 export const REDIS_KEYS = {
   publicServices: "benittes:public:services:v1",
   publicIdentity: "benittes:public:identity:v1",
+  publicGalleryPrefix: "benittes:public:gallery:v1:",
+  publicTv: "benittes:public:tv:v1",
   botServices: "benittes:bot:services:v1",
   botSettings: "benittes:bot:settings:v1",
 } as const;
@@ -102,6 +104,25 @@ export async function redisRateLimit(
   }
 }
 
+export async function redisCacheDeleteByPrefix(prefix: string): Promise<void> {
+  if (!prefix) return;
+  const client = getRedisClient();
+  if (!client) return;
+  try {
+    if (!(await ensureConnected(client))) return;
+    let cursor = "0";
+    do {
+      const [nextCursor, keys] = await client.scan(cursor, "MATCH", `${prefix}*`, "COUNT", 100);
+      cursor = nextCursor;
+      if (keys.length) {
+        await client.del(...keys);
+      }
+    } while (cursor !== "0");
+  } catch {
+    // Ignora falha de invalidação no cache.
+  }
+}
+
 export async function invalidateDomainCaches(resource: string): Promise<void> {
   if (resource === "services") {
     await redisCacheDelete(REDIS_KEYS.publicServices, REDIS_KEYS.botServices);
@@ -111,5 +132,9 @@ export async function invalidateDomainCaches(resource: string): Promise<void> {
     await redisCacheDelete(REDIS_KEYS.publicIdentity, REDIS_KEYS.botSettings);
   } else if (resource === "site_content") {
     await redisCacheDelete(REDIS_KEYS.publicIdentity);
+  } else if (resource === "gallery") {
+    await redisCacheDeleteByPrefix(REDIS_KEYS.publicGalleryPrefix);
+  } else if (resource === "orders" || resource === "work_orders") {
+    await redisCacheDelete(REDIS_KEYS.publicTv);
   }
 }

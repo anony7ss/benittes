@@ -381,12 +381,17 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
     return { sock: null, waitingForQr: true };
   }
 
-  let version;
+  const FALLBACK_WA_VERSION = [2, 3000, 1043857760];
+  let version = FALLBACK_WA_VERSION;
   try {
     const fetched = await fetchLatestBaileysVersion();
-    version = fetched?.version;
-  } catch {
-    // Silencioso - usa fallback padrão do Baileys
+    if (Array.isArray(fetched?.version) && fetched.version.length === 3) {
+      version = fetched.version;
+    } else {
+      logWarn('WhatsApp', `fetchLatestBaileysVersion sem versão válida; usando fallback ${FALLBACK_WA_VERSION.join('.')}.`);
+    }
+  } catch (err) {
+    logWarn('WhatsApp', `Falha ao buscar versão mais recente do WhatsApp Web (${err?.message || 'rede'}); usando fallback ${FALLBACK_WA_VERSION.join('.')}.`);
   }
 
   if (generation !== socketLifecycleGeneration) return { sock: null, cancelled: true };
@@ -401,7 +406,7 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
     },
     // Identifica a sessão como a aplicação da oficina, como no bot Astra,
     // em vez de expor o rótulo genérico "Chrome (Ubuntu)" no WhatsApp.
-    browser: ['Benittes Oficina', 'Chrome', '1.0.0'],
+    browser: ['Benittes Oficina', 'Chrome', '131.0.0'],
     generateHighQualityLinkPreview: false,
     syncFullHistory: false,
     // O bootstrap/recent contém os vínculos iniciais PN↔LID usados pelo
@@ -625,6 +630,10 @@ async function createWhatsAppSocket(onMessageReceived, onConnectionUpdate, { all
         limparSessaoGeral('Desconectado pelo WhatsApp (401)');
         consecutiveDisconnectCount = 0;
         agendarReconexao(sock, onMessageReceived, onConnectionUpdate, 1500, { allowQr });
+      } else if (statusCode === 405 && !state.creds?.registered && consecutiveDisconnectCount >= 3) {
+        limparSessaoGeral('Falha 405 antes do pareamento; limpando chaves temporárias');
+        consecutiveDisconnectCount = 0;
+        agendarReconexao(sock, onMessageReceived, onConnectionUpdate, 2000, { allowQr });
       } else {
         publicarStatusBot({
           status: 'connecting',

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { databaseErrorResponse, invalidOriginResponse, isSameOriginRequest, readBoundedJson } from "../../../../../lib/security/http";
 import { getServiceSupabase, hasPanelPermission, requirePanelStaff } from "../../../../../lib/supabaseAdmin";
+import { invalidateDomainCaches } from "../../../../../lib/redis";
 
 const BUCKET = "site-gallery";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -53,6 +54,7 @@ export async function PATCH(request: NextRequest) {
         .eq("id", item.id);
       if (error) return databaseErrorResponse(error);
     }
+    await invalidateDomainCaches("gallery");
     return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
   }
 
@@ -128,6 +130,7 @@ export async function PATCH(request: NextRequest) {
   const { data, error } = await service.from("site_gallery_media").update(patch).eq("id", id).select("id").maybeSingle();
   if (error) return databaseErrorResponse(error);
   if (!data) return NextResponse.json({ error: "Item não encontrado." }, { status: 404 });
+  await invalidateDomainCaches("gallery");
   return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
 }
 
@@ -153,5 +156,6 @@ export async function DELETE(request: NextRequest) {
   }
   const { error } = await service.from("site_gallery_media").delete().eq("id", id);
   if (error) return databaseErrorResponse(error);
+  await invalidateDomainCaches("gallery");
   return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
 }

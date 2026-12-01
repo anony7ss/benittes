@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getServiceSupabase } from "../../../../lib/supabaseAdmin";
+import { REDIS_KEYS, redisCacheGetJson, redisCacheSetJson } from "../../../../lib/redis";
 
 const BUCKET = "site-gallery";
 const PAGE_SIZE = 12;
@@ -9,6 +10,11 @@ export async function GET(request: Request) {
   try {
     const requestedPage = Number(new URL(request.url).searchParams.get("page") ?? "1");
     const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+    const cacheKey = `${REDIS_KEYS.publicGalleryPrefix}p:${page}`;
+    const cached = await redisCacheGetJson<{ items: unknown[]; page: number; pageSize: number; totalItems: number; totalPages: number }>(cacheKey);
+    if (cached) {
+      return NextResponse.json(cached, { headers: { "Cache-Control": "no-store, max-age=0" } });
+    }
     const from = (page - 1) * PAGE_SIZE;
 
     const service = getServiceSupabase();
@@ -43,7 +49,9 @@ export async function GET(request: Request) {
     const totalItems = count ?? items.length;
     const totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE));
 
-    return NextResponse.json({ items, page, pageSize: PAGE_SIZE, totalItems, totalPages }, { headers: { "Cache-Control": "no-store, max-age=0" } });
+    const payload = { items, page, pageSize: PAGE_SIZE, totalItems, totalPages };
+    await redisCacheSetJson(cacheKey, payload, 300);
+    return NextResponse.json(payload, { headers: { "Cache-Control": "no-store, max-age=0" } });
   } catch {
     return NextResponse.json({ error: "Não foi possível carregar a galeria." }, { status: 503, headers: { "Cache-Control": "no-store" } });
   }

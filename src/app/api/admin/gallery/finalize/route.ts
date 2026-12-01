@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { databaseErrorResponse, invalidOriginResponse, isSameOriginRequest, readBoundedJson } from "../../../../../lib/security/http";
 import { getServiceSupabase, hasPanelPermission, requirePanelStaff } from "../../../../../lib/supabaseAdmin";
+import { invalidateDomainCaches } from "../../../../../lib/redis";
 
 const BUCKET = "site-gallery";
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
@@ -83,5 +84,6 @@ export async function POST(request: NextRequest) {
     updated_at: new Date().toISOString(),
   }).eq("id", id).eq("status", "uploading");
   if (updateError) return databaseErrorResponse(updateError);
+  await invalidateDomainCaches("gallery");
   return NextResponse.json({ ok: true, id }, { headers: { "Cache-Control": "no-store" } });
 }
