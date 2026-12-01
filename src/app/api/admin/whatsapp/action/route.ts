@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServiceSupabase, hasPanelPermission, normalizeBrPhone, requirePanelStaff } from "../../../../../lib/supabaseAdmin";
 import { clientAddress, databaseErrorResponse, enforceRateLimits, invalidOriginResponse, isSameOriginRequest, readBoundedJson, rateLimitedResponse } from "../../../../../lib/security/http";
+import { invalidateDomainCaches } from "../../../../../lib/redis";
 
 const HEARTBEAT_STALE_MS = 90_000;
 
@@ -366,6 +367,7 @@ export async function POST(request: NextRequest) {
           { onConflict: "key" },
         );
       if (extrasError) return databaseErrorResponse(extrasError);
+      await invalidateDomainCaches("settings");
     }
 
     return NextResponse.json({ ok: true, session: { ...data, ...savedExtras } });

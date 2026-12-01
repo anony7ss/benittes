@@ -4,6 +4,7 @@ import { obterVariacoesTelefone, normalizarTelefoneBR } from './phone-utils.js';
 import { getBotSessionRuntimeConfig, pausarIaParaContato } from './web-sync.js';
 import { reactToMessage } from './queue.js';
 import { logAction, logInfo, logLatency, logWarn } from './terminal.js';
+import { REDIS_KEYS, redisGetJson, redisSetJson } from './redis.js';
 
 const STATUS_LABELS = {
   novo: 'Novo / Recebido',
@@ -13,34 +14,38 @@ const STATUS_LABELS = {
   cancelado: 'Cancelado / Recusado',
 };
 
-const SERVICE_CACHE_TTL_MS = 60 * 1000;
-let serviceCatalogCache = { expiresAt: 0, data: null, pending: null };
-const WORKSHOP_HOURS_CACHE_TTL_MS = 10 * 1000;
-let workshopHoursCache = { expiresAt: 0, details: null, pending: null };
+let serviceCatalogPending = null;
+let workshopSettingsPending = null;
 
-async function obterConfiguracaoHorarios() {
-  if (workshopHoursCache.details && workshopHoursCache.expiresAt > Date.now()) {
-    return { details: workshopHoursCache.details, error: null };
+async function obterWorkshopSettings() {
+  const cached = await redisGetJson(REDIS_KEYS.botSettings);
+  if (cached && typeof cached === 'object') {
+    return { map: cached, error: null };
   }
-  if (!workshopHoursCache.pending) {
-    workshopHoursCache.pending = supabase
+  if (!workshopSettingsPending) {
+    workshopSettingsPending = supabase
       .from('workshop_settings')
-      .select('value')
-      .eq('key', 'horarios')
-      .maybeSingle()
-      .then(({ data, error }) => {
-        const details = data?.value?.details;
-        if (!error && Array.isArray(details?.days) && details.days.length > 0) {
-          workshopHoursCache.details = details;
-          workshopHoursCache.expiresAt = Date.now() + WORKSHOP_HOURS_CACHE_TTL_MS;
+      .select('key, value')
+      .in('key', ['estabelecimento', 'horarios', 'bot_extras'])
+      .then(async ({ data, error }) => {
+        if (error) return { map: null, error };
+        const map = {};
+        for (const row of data || []) {
+          map[row.key] = row.value?.details || {};
         }
-        return { details, error };
+        await redisSetJson(REDIS_KEYS.botSettings, map, 300);
+        return { map, error: null };
       })
       .finally(() => {
-        workshopHoursCache.pending = null;
+        workshopSettingsPending = null;
       });
   }
-  return workshopHoursCache.pending;
+  return workshopSettingsPending;
+}
+
+async function obterConfiguracaoHorarios() {
+  const { map, error } = await obterWorkshopSettings();
+  return { details: map?.horarios || null, error };
 }
 
 function moneyBR(val) {
@@ -198,10 +203,10 @@ async function notifyOwner(type, values, fallback, dedupeKey = null) {
 
 export async function listarServicos(args = {}) {
   if (typeof args === 'string') args = { categoria: args };
-  let data = serviceCatalogCache.data;
-  if (!data || serviceCatalogCache.expiresAt <= Date.now()) {
-    if (!serviceCatalogCache.pending) {
-      serviceCatalogCache.pending = Promise.all([
+  let data = await redisGetJson(REDIS_KEYS.botServices);
+  if (!data) {
+    if (!serviceCatalogPending) {
+      serviceCatalogPending = Promise.all([
         supabase.from('services')
           .select('id, name, category, description, base_price, details')
           .eq('active', true)
@@ -212,22 +217,18 @@ export async function listarServicos(args = {}) {
           .eq('active', true)
           .limit(500),
       ])
-        .then(([servicesResult, rulesResult]) => {
+        .then(async ([servicesResult, rulesResult]) => {
           if (servicesResult.error || rulesResult.error) throw servicesResult.error || rulesResult.error;
-          serviceCatalogCache = {
-            data: { services: servicesResult.data || [], rules: rulesResult.data || [] },
-            expiresAt: Date.now() + SERVICE_CACHE_TTL_MS,
-            pending: null,
-          };
-          return serviceCatalogCache.data;
+          const payload = { services: servicesResult.data || [], rules: rulesResult.data || [] };
+          await redisSetJson(REDIS_KEYS.botServices, payload, 300);
+          return payload;
         })
-        .catch((error) => {
-          serviceCatalogCache.pending = null;
-          throw error;
+        .finally(() => {
+          serviceCatalogPending = null;
         });
     }
     try {
-      data = await serviceCatalogCache.pending;
+      data = await serviceCatalogPending;
     } catch {
       return { ok: false, erro: 'Não foi possível consultar os serviços.' };
     }
@@ -275,19 +276,15 @@ export async function listarServicos(args = {}) {
 }
 
 export async function consultarEstabelecimento() {
-  const { data, error } = await supabase
-    .from('workshop_settings')
-    .select('key, value')
-    .in('key', ['estabelecimento', 'horarios', 'bot_extras']);
-  if (error) {
-    logWarn('Estabelecimento', `Falha ao consultar configurações: ${error.message}`);
+  const { map, error } = await obterWorkshopSettings();
+  if (error || !map) {
+    logWarn('Estabelecimento', `Falha ao consultar configurações: ${error?.message || 'indisponível'}`);
     return { ok: false, indisponivel: true, mensagem: 'Não consegui consultar os dados da oficina agora.' };
   }
 
-  const map = new Map((data || []).map((r) => [r.key, r.value?.details || {}]));
-  const est = map.get('estabelecimento') || {};
-  const hor = map.get('horarios') || {};
-  const extras = map.get('bot_extras') || {};
+  const est = map.estabelecimento || {};
+  const hor = map.horarios || {};
+  const extras = map.bot_extras || {};
 
   const endereco = [
     est.logradouro,

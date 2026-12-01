@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getServiceSupabase, getSupabaseEnv } from "../supabaseAdmin";
+import { redisRateLimit } from "../redis";
 
 export type BoundedJson<T> =
   | { ok: true; value: T }
@@ -81,6 +82,9 @@ export async function consumeRateLimit(
   if (!secret || secret.length < 32) throw new Error("Rate limiting is not configured.");
 
   const subjectHash = createHmac("sha256", secret).update(`${scope}\0${subject}`).digest("hex");
+  const redisAllowed = await redisRateLimit(`benittes:rl:${scope}:${subjectHash}`, maxHits, windowSeconds);
+  if (redisAllowed !== null) return redisAllowed;
+
   const { data, error } = await getServiceSupabase().rpc("consume_api_rate_limit", {
     p_scope: scope,
     p_subject_hash: subjectHash,

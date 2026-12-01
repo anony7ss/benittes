@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { getServiceSupabase } from "@/lib/supabaseAdmin";
+import { REDIS_KEYS, redisCacheGetJson, redisCacheSetJson } from "@/lib/redis";
 
 const noStore = { headers: { "Cache-Control": "no-store, max-age=0" } };
 
@@ -49,6 +50,11 @@ export async function GET() {
   }
 
   try {
+    const cached = await redisCacheGetJson<Record<string, unknown>>(REDIS_KEYS.publicIdentity);
+    if (cached) {
+      return NextResponse.json({ identity: cached }, noStore);
+    }
+
     const supabase = createClient(url, key, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
@@ -83,6 +89,7 @@ export async function GET() {
     if (email) published.email = email;
     if (instagram) published.instagram = instagram;
 
+    await redisCacheSetJson(REDIS_KEYS.publicIdentity, published, 300);
     return NextResponse.json({ identity: published }, noStore);
   } catch {
     return NextResponse.json({ identity: null }, noStore);

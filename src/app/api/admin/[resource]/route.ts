@@ -6,6 +6,7 @@ import { consumeRateLimit, databaseErrorResponse, isSameOriginRequest, readBound
 import { getServiceSupabase, hasPanelPermission, requirePanelStaff } from "../../../../lib/supabaseAdmin";
 import { getAdminSession, migrateAdminSession, signOutAdminSession } from "../../../../lib/adminSessionApi";
 import { ensureWorkOrderForApprovedQuote, markQuoteWorkOrderGenerated } from "../../../../lib/quoteWorkOrderAutomation";
+import { invalidateDomainCaches } from "../../../../lib/redis";
 
 const TABLE_ALIASES: Record<string, string> = {
   contacts: "contact_messages",
@@ -905,6 +906,7 @@ export async function POST(
       )) as (typeof mapped)[number];
     }
 
+    await invalidateDomainCaches(table === "site_content" ? "site_content" : resource);
     return NextResponse.json({ data: mapped });
   } catch {
     return NextResponse.json(
@@ -1048,6 +1050,7 @@ export async function PATCH(
       )) as (typeof mapped)[number];
     }
 
+    await invalidateDomainCaches(table === "site_content" ? "site_content" : resource);
     return NextResponse.json({ data: mapped });
   } catch {
     return NextResponse.json(
@@ -1083,6 +1086,7 @@ export async function DELETE(
     const supabase = staff.supabase;
     const { error } = await supabase.from(table).delete().eq(idColumn, id);
     if (error) return databaseErrorResponse(error);
+    await invalidateDomainCaches(table === "site_content" ? "site_content" : resource);
     return NextResponse.json({ ok: true });
   } catch {
     return NextResponse.json(

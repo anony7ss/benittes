@@ -11,6 +11,7 @@
     "@supabase/supabase-js": "^2.48.0",
     "@whiskeysockets/baileys": "^6.7.9",
     "dotenv": "^16.4.7",
+    "ioredis": "^6.1.0",
     "openai": "^4.85.0",
     "pino": "^9.6.0",
     "qrcode-terminal": "^0.12.0"
